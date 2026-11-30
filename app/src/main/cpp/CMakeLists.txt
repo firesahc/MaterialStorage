@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18.1)
-project(Cleaner)
+project(Storage)
 set(CMAKE_CXX_STANDARD 20)
 
 set(C_FLAGS "-Werror=format -fdata-sections -ffunction-sections -fno-exceptions -fno-rtti -fno-threadsafe-statics")
@@ -31,16 +31,16 @@ find_library(z-lib z)
 add_subdirectory(external)
 
 include_directories(include)
-add_library(cleaner SHARED
+add_library(storage SHARED
         include/android-base/stringprintf.cpp
         include/misc.cpp include/socket.cpp
         FileUtils.cpp Mount.cpp ProcInfo.cpp
         jni_extra.cpp JNI_OnLoad.cpp
         )
-target_link_libraries(cleaner ${log-lib} ${android-lib} ${jnigraphics-lib} ${z-lib} cxx::cxx absl::strings)
+target_link_libraries(storage ${log-lib} ${android-lib} ${jnigraphics-lib} ${z-lib} cxx::cxx absl::strings)
 if (NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
-    add_custom_command(TARGET cleaner POST_BUILD
-            COMMAND ${CMAKE_STRIP} --remove-section=.comment "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libcleaner.so")
+    add_custom_command(TARGET storage POST_BUILD
+            COMMAND ${CMAKE_STRIP} --remove-section=.comment "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libstorage.so")
 endif ()
 
 add_subdirectory(inline)

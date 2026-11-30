@@ -24,7 +24,7 @@ class App : Application() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             HiddenApiBypass.addHiddenApiExemptions("")
         }
-        System.loadLibrary(String(charArrayOf('c', 'l', 'e', 'a', 'n', 'e', 'r')))
+        System.loadLibrary(String(charArrayOf('s', 't', 'o', 'r', 'a', 'g', 'e')))
     }
 
     override fun onCreate() {

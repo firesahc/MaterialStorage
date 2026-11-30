@@ -84,7 +84,7 @@ public class CleanerServer extends ContextWrapper {
             throw new RuntimeException("Failed to getPackageInfo");
         }
         attachBaseContext(createPackageContext(ServerConstants.APPLICATION_ID));
-        RuntimeLibUtils.loadLibrary(RuntimeLibUtils.getLibSourceDir(packageInfo.applicationInfo), "cleaner");
+        RuntimeLibUtils.loadLibrary(RuntimeLibUtils.getLibSourceDir(packageInfo.applicationInfo), "storage");
         SecurityHelper.INSTANCE.warmUpJcaProviders();
         final var dpsContext = new ContextWrapper(createDeviceProtectedStorageContext()) {
             @Override

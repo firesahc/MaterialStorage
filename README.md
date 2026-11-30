@@ -66,7 +66,7 @@ MaterialStorage/
 │   └── media-provider-hook/     # LSPosed MediaProvider Hook runtime
 ├── platform/
 │   └── hidden-api/              # Android hidden API 桥接与 SystemService 封装
-├── app/src/main/cpp/            # native：libcleaner（VFS/mount）、libinline（FUSE Hook + xhook）、starter
+├── app/src/main/cpp/            # native：libstorage（VFS/mount）、libinline（FUSE Hook + xhook）、starter
 ├── app/src/main/assets/         # xposed_init + main.jar（buildXposedMainJar 生成）
 ├── docs/adr/                    # 架构决策记录（14 篇，状态见 docs/architecture/adr-status.md）
 ├── scripts/gates/               # 门禁检查脚本
@@ -106,7 +106,7 @@ set ANDROID_HOME=D:\Android\Sdk
 
 1. 编译 `core/*`、`platform/*`、`runtime/*` 模块
 2. 运行 `buildXposedMainJar` 任务，将 `runtime:media-provider-hook` 及必要依赖通过 d8 转为 DEX 并打包为 `assets/main.jar`
-3. 编译 C++ 本地代码（libinline.so、libcleaner.so、starter）
+3. 编译 C++ 本地代码（libinline.so、libstorage.so、starter）
 4. 打包为 APK
 
 ### 安装

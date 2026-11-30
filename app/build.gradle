@@ -107,7 +107,7 @@ def registerXposedMainJar(String variant) {
     outDirProp.set(layout.buildDirectory.dir("generated/xposed/${variant}"))
     return tasks.register(taskName) {
         description = "构建 Xposed 模块 main.jar（${variant}，d8 + zip）"
-        group = 'Cleaner'
+        group = 'MaterialStorage'
 
         // 依赖 Hook runtime 及 main.jar 必要依赖编译完成（按 variant）
         dependsOn ":runtime:media-provider-hook:sync${capitalized}LibJars"
