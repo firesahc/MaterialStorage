@@ -10,7 +10,9 @@ import androidx.lifecycle.Observer
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -30,8 +32,6 @@ abstract class AppListViewModelBase(application: Application) :
 
     protected val _appsFlow: MutableStateFlow<AppListState> =
         MutableStateFlow(AppListState.Loading)
-    val isDone: Boolean
-        get() = _appsFlow.value is AppListState.Done
 
     protected val _uninstalledPackagesLiveData: MutableLiveData<List<String>> =
         MutableLiveData<List<String>>(emptyList())
@@ -46,7 +46,15 @@ abstract class AppListViewModelBase(application: Application) :
             is AppListState.Error -> return@combine state
             else -> {}
         }
-        val list = (state as AppListState.Done).list
+        // 在单次转换内部处理异常，后续搜索、筛选和重试仍可继续发射。
+        AppListLoadPlan.attempt {
+            filteredState((state as AppListState.Done).list, isSearching, queryText)
+        }.getOrElse { loadError("filter", it) }
+    }.flowOn(Dispatchers.Default)
+
+    private fun filteredState(
+        list: List<AppListModel>, isSearching: Boolean, queryText: String
+    ): AppListState.Done {
         var sequence = list.asSequence()
         if (ServicePreferences.isHideSystemApp) {
             sequence = sequence.filter {
@@ -77,58 +85,51 @@ abstract class AppListViewModelBase(application: Application) :
                 ServicePreferences.mountState
             )
         )
-        AppListState.Done(sequence.toList())
+        return AppListState.Done(sequence.toList())
     }
-        // 过滤 + Collator 排序几百项不是零成本；collector 在 Main，flowOn 只把上游变换移出主线程。
-        .flowOn(Dispatchers.Default)
 
     /** 主界面只显示已配置应用，预取它们的图标收益高；全部应用选择页应关闭。 */
     protected open val shouldPreloadIcons: Boolean = true
 
-    protected suspend fun loadAppsCommon(): Boolean {
-        if (BuildConfig.DEBUG) Log.i(
-            "CleanerTest",
-            "AppListViewModelBase.loadAppsCommon: start"
-        )
-        _appsFlow.value = AppListState.Loading
+    private val request = AppListLoadRequest(viewModelScope) { loadAppsOnce() }
 
-        val result = try {
+    protected suspend fun loadAppsCommon(): Boolean = request.await()
+
+    private fun loadError(stage: String, error: Throwable): AppListState.Error {
+        Log.e("MC/AppList", "stage=$stage failed: ${error.javaClass.simpleName}")
+        if (BuildConfig.DEBUG) Log.e("CleanerTest", "Failed to load apps at $stage", error)
+        return AppListState.Error(error.javaClass.simpleName)
+    }
+
+    private suspend fun loadAppsOnce(): Boolean {
+        _appsFlow.value = AppListState.Loading
+        _uninstalledPackagesLiveData.value = emptyList()
+        val result = AppListLoadPlan.attempt {
             AppListLoader(context = getApplication()).load(preloadIcons = shouldPreloadIcons)
-        } catch (e: Exception) {
-            if (BuildConfig.DEBUG) Log.e(
-                "CleanerTest",
-                "AppListViewModelBase.loadAppsCommon: failed to load apps", e
-            )
-            _appsFlow.value = AppListState.Error(e.message ?: "Unknown error")
+        }.getOrElse {
+            currentCoroutineContext().ensureActive()
+            _appsFlow.value = loadError("load", it)
             return false
         }
-        if (BuildConfig.DEBUG) Log.i(
-            "CleanerTest",
-            "AppListViewModelBase.loadAppsCommon: list.size=${result.list.size}, isFullList=${result.isFullList}"
-        )
-        val list = result.list
+        currentCoroutineContext().ensureActive()
+        _appsFlow.value = AppListState.Done(result.list)
 
-        // 仅在服务端全量列表可用时才计算 uninstalledPackages；
-        // 本地降级结果里只包含配置了规则的包，直接用作 installed 集合会大面积误报。
-        if (result.isFullList) {
-            val installedPackages = list
-                .asSequence()
-                .map { it.packageInfo.packageName }
-                .toSet()
-            val store = ConfiguredPolicyStoreProvider.instance
-            val uninstalledPackages =
-                (store.getUninstalledSrPackages(installedPackages) +
-                        store.getUninstalledReadOnlyPackages(installedPackages) +
-                        ServicePreferences.denylist.toSet() - installedPackages).distinct()
-            if (BuildConfig.DEBUG) Log.i(
-                "CleanerTest",
-                "AppListViewModelBase.loadAppsCommon: uninstalledPackages=${uninstalledPackages.size}"
-            )
-            if (uninstalledPackages.isNotEmpty()) {
-                _uninstalledPackagesLiveData.postValue(uninstalledPackages.toMutableList())
+        // 清理建议是可选信息，检查失败不能阻断列表，也不能将空快照误判为全量卸载。
+        val uninstalled = AppListLoadPlan.attempt {
+            AppListLoadPlan.uninstalledCandidates(result.isFullList, result.list.size) {
+                val installed = result.list.mapTo(HashSet()) { it.packageInfo.packageName }
+                val store = ConfiguredPolicyStoreProvider.instance
+                (store.getUninstalledSrPackages(installed) +
+                        store.getUninstalledReadOnlyPackages(installed) +
+                        ServicePreferences.denylist.toSet() - installed).distinct()
             }
+        }.getOrElse {
+            Log.w("MC/AppList", "Skipped uninstall check: ${it.javaClass.simpleName}")
+            emptyList()
         }
-        _appsFlow.value = AppListState.Done(list)
+        if (uninstalled.isNotEmpty()) {
+            _uninstalledPackagesLiveData.value = uninstalled.toMutableList()
+        }
         return result.isFullList
     }
 
@@ -141,25 +142,28 @@ abstract class AppListViewModelBase(application: Application) :
         configChangeJob?.cancel()
         configChangeJob = viewModelScope.launch {
             delay(200)
-            handlePolicyChanged()
+            request.refreshPolicy(::applyCurrentPolicy)
         }
     }
 
-    private suspend fun handlePolicyChanged() {
+    /** 仅在增量结果因旧列表失效而未发布时返回 false。 */
+    private suspend fun applyCurrentPolicy(): Boolean {
         val value = _appsFlow.value
-        if (value !is AppListState.Done) return
-        // 快照由本进程的 store 在每次成功写入后发布；这里在主线程，避免再读磁盘。
-        val counts = ConfiguredPolicyStoreProvider.instance.snapshots.value.toPolicyRuleIndex()
-        val configuredNames = counts.configuredPackages
-        val currentNames = value.list.map { it.packageInfo.packageName }.toSet()
-        val missingConfigured = configuredNames - currentNames
-        if (missingConfigured.isNotEmpty()) {
-            if (BuildConfig.DEBUG) Log.i("CleanerTest", "handlePolicyChanged: missing configured=$missingConfigured, full reload")
-            loadAppsCommon()
-            return
-        }
-        val updated = AppListLoader(context = getApplication()).updateRuleCount(value.list, counts)
-        _appsFlow.value = AppListState.Done(updated)
+        if (value !is AppListState.Done) return true
+        val next = AppListLoadPlan.attempt {
+            val counts = ConfiguredPolicyStoreProvider.instance.snapshots.value.toPolicyRuleIndex()
+            val currentNames = value.list.mapTo(HashSet()) { it.packageInfo.packageName }
+            if (!currentNames.containsAll(counts.configuredPackages)) {
+                loadAppsCommon()
+                // 本地列表可能始终缺包，单次变更不得因此反复扫描。
+                return true
+            }
+            val updated = AppListLoader(context = getApplication()).updateRuleCount(value.list, counts)
+            AppListState.Done(updated)
+        }.getOrElse { loadError("policy", it) }
+        // 增量查询期间若发生整表刷新，旧结果不得覆盖新的加载或终态。
+        currentCoroutineContext().ensureActive()
+        return _appsFlow.compareAndSet(value, next)
     }
 
     private val prefsObserver = Observer<SharedPreferences> { schedulePolicyRefresh() }

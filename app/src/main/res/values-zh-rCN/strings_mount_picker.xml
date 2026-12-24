@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mount_picker_load_failed">无法加载应用列表。如果重试后仍然失败，请从菜单导出诊断包。</string>
+    <string name="mount_picker_retry">重试</string>
+    <string name="mount_picker_refresh_failed">刷新失败，仍显示上次加载的列表。</string>
+    <string name="mount_picker_empty">暂无可显示的应用。请检查搜索词和筛选条件，或下拉刷新。</string>
+</resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mount_picker_load_failed">Could not load the app list. If this happens again, export diagnostics from the menu.</string>
+    <string name="mount_picker_retry">Retry</string>
+    <string name="mount_picker_refresh_failed">Refresh failed. Showing the previous list.</string>
+    <string name="mount_picker_empty">No apps to show. Check your search and filters or pull down to refresh.</string>
+</resources>

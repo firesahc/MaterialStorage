@@ -10,6 +10,7 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.appcompat.widget.SearchView
 import androidx.core.view.MenuCompat
+import androidx.core.view.isVisible
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.asLiveData
 import androidx.recyclerview.widget.GridLayoutManager
@@ -37,10 +38,6 @@ class MountAppPickerFragment : BaseFragment() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setHasOptionsMenu(true)
-    }
-
-    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        super.onViewCreated(view, savedInstanceState)
     }
 
     override fun onCreateView(
@@ -71,9 +68,8 @@ class MountAppPickerFragment : BaseFragment() {
         binding.listContainer.setOnRefreshListener {
             viewModel.loadApps()
         }
-        if (viewModel.isDone) {
-            binding.progress.hide()
-        }
+        binding.retry.setOnClickListener { viewModel.loadApps() }
+        binding.retryRefresh.setOnClickListener { viewModel.loadApps() }
 
         viewModel.uninstalledPackagesLiveData.observe(viewLifecycleOwner) { mutableUninstalledPackages ->
             if (mutableUninstalledPackages.isNotEmpty()) {
@@ -108,22 +104,24 @@ class MountAppPickerFragment : BaseFragment() {
                     .show(childFragmentManager, null)
             }
         }
+        // 根据最近一次提交的列表判断是否可继续展示，异步差分期间 itemCount 可能仍是旧值。
+        var hasItems = false
         viewModel.appsFlow.asLiveData().observe(viewLifecycleOwner) { apps ->
-            when (apps) {
-                is AppListState.Done -> {
-                    val hideProgress = Runnable {
-                        binding.progress.hide()
-                        binding.listContainer.isEnabled = true
-                        binding.listContainer.isRefreshing = false
-                    }
-                    if (binding.listContainer.isRefreshing) {
-                        adapter.submitListKeepPosition(list, apps.list, hideProgress)
-                    } else {
-                        adapter.submitList(apps.list, hideProgress)
-                    }
-                }
-
-                else -> {}
+            val refreshing = binding.listContainer.isRefreshing
+            val loading = apps is AppListState.Loading
+            val failed = apps is AppListState.Error
+            if (apps is AppListState.Done) hasItems = apps.list.isNotEmpty()
+            // 失败提示是界面状态，重复搜索或旋转无需再次弹出消息。
+            binding.refreshWarning.isVisible = failed && hasItems
+            binding.warningContainer.isVisible = failed && !hasItems
+            binding.emptyMessage.isVisible = !loading && !failed && !hasItems
+            binding.listContainer.isVisible = !failed || hasItems
+            if (loading && !refreshing && !hasItems) binding.progress.show() else binding.progress.hide()
+            // 终态直接停止刷新，不能依赖可能被后续 submitList 取代的提交回调。
+            binding.listContainer.isRefreshing = loading && (refreshing || hasItems)
+            if (apps is AppListState.Done) {
+                if (refreshing) adapter.submitListKeepPosition(list, apps.list)
+                else adapter.submitList(apps.list)
             }
         }
         return binding.root

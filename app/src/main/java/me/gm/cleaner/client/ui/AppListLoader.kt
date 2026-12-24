@@ -135,12 +135,8 @@ class AppListLoader(
     /** 服务不可用时：用 PackageManager 获取客户端可见的全量应用，供主界面过滤规则包和新建挂载选择。 */
     private fun loadLocalFallback(): List<AppListModel> {
         val store = ConfiguredPolicyStoreProvider.instance
-        val installedPackages = try {
-            context.packageManager.getInstalledPackages(PackageManager.GET_PERMISSIONS)
-        } catch (e: Exception) {
-            if (BuildConfig.DEBUG) Log.w("CleanerTest", "AppListLoader.loadLocalFallback: failed to get local packages", e)
-            emptyList()
-        }
+        // 查询失败由 ViewModel 发布可重试的错误，正常返回的空列表仍是有效结果。
+        val installedPackages = context.packageManager.getInstalledPackages(PackageManager.GET_PERMISSIONS)
         if (BuildConfig.DEBUG) Log.i("CleanerTest", "AppListLoader.loadLocalFallback: packages=${installedPackages.size}")
         if (installedPackages.isNotEmpty()) {
             // 本地查询受应用可见性限制，未返回的包仍可能已安装。

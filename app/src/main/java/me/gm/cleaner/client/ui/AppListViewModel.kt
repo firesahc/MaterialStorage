@@ -43,6 +43,7 @@ class AppListViewModel(application: Application) : AppListViewModelBase(applicat
 
 sealed class AppListState {
     data object Loading : AppListState()
-    data class Done(val list: List<AppListModel>) : AppListState()
-    data class Error(val message: String) : AppListState()
+    // 快速刷新可能跳过中间 Loading，即使内容相同也必须通知界面结束刷新。
+    class Done(val list: List<AppListModel>) : AppListState()
+    class Error(val message: String) : AppListState()
 }

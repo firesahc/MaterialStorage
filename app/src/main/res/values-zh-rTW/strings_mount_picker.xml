@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mount_picker_load_failed">無法載入應用程式清單。如果重試後仍然失敗，請從選單匯出診斷資料。</string>
+    <string name="mount_picker_retry">重試</string>
+    <string name="mount_picker_refresh_failed">重新整理失敗，仍顯示上次載入的清單。</string>
+    <string name="mount_picker_empty">目前沒有可顯示的應用程式。請檢查搜尋字詞和篩選條件，或下拉重新整理。</string>
+</resources>

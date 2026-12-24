@@ -6,19 +6,60 @@
 
     <include layout="@layout/appbar" />
 
-    <me.gm.cleaner.widget.ThemedTabBorderSwipeRefreshLayout
-        android:id="@+id/list_container"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:enabled="true"
+        android:orientation="vertical"
         app:layout_behavior="@string/appbar_scrolling_view_behavior">
 
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/list"
+        <LinearLayout
+            android:id="@+id/refresh_warning"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:clipToPadding="false" />
-    </me.gm.cleaner.widget.ThemedTabBorderSwipeRefreshLayout>
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="@dimen/screen_edge"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/mount_picker_refresh_failed"
+                android:textAppearance="?textAppearanceBody2" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/retry_refresh"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/mount_picker_retry" />
+        </LinearLayout>
+
+        <me.gm.cleaner.widget.ThemedTabBorderSwipeRefreshLayout
+            android:id="@+id/list_container"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/list"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false" />
+        </me.gm.cleaner.widget.ThemedTabBorderSwipeRefreshLayout>
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/empty_message"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:layout_marginTop="?actionBarSize"
+        android:padding="@dimen/screen_edge"
+        android:text="@string/mount_picker_empty"
+        android:textAlignment="center"
+        android:textAppearance="?textAppearanceBody2"
+        android:visibility="gone" />
 
     <com.google.android.material.progressindicator.CircularProgressIndicator
         android:id="@+id/progress"
@@ -27,4 +68,29 @@
         android:layout_gravity="center"
         android:layout_marginTop="?actionBarSize"
         android:indeterminate="true" />
+
+    <LinearLayout
+        android:id="@+id/warning_container"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_marginTop="?actionBarSize"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:padding="@dimen/screen_edge"
+            android:text="@string/mount_picker_load_failed"
+            android:textAlignment="center"
+            android:textAppearance="?textAppearanceBody2"
+            app:drawableTopCompat="@drawable/ic_outline_error_outline_48" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/retry"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/mount_picker_retry" />
+    </LinearLayout>
 </me.gm.cleaner.widget.OrthogonallyNestedCoordinatorLayout>
