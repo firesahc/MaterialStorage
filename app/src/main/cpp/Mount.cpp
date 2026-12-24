@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -5,6 +6,11 @@
 #include <ios>
 #include <jni.h>
 #include <mutex>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <sstream>
 #include <string>
 #include <sys/stat.h>
@@ -19,14 +25,13 @@
 #include "logging.h"
 #include "misc.h"
 #include "obfs-string.h"
-#include "socket.h"
 #include "include/mount_transaction_policy.h"
 #include "Mount.h"
 
 using android::base::StringPrintf;
 
 /// 挂载事务阶段：语义对齐 mount_transaction::Phase，
-/// 仅变异阶段（MUTATING_BASELINE/APPLYING_RULES/ROLLING_BACK）可能弄脏目标 namespace。
+/// BASELINE_READY 仍处于异步卸载窗口，超时按污染处理。
 enum class MountPhase : int {
     PREPARE = static_cast<int>(mount_transaction::Phase::PREPARE),
     NAMESPACE_ENTERED = static_cast<int>(mount_transaction::Phase::NAMESPACE_ENTERED),
@@ -73,7 +78,7 @@ enum class MountMessageType : int {
 };
 
 /// MountStatus 的 socket wire 协议版本：父子进程同 APK 编译部署，仅防混版兜底。
-constexpr int kMountStatusSchemaVersion = 2;
+constexpr int kMountStatusSchemaVersion = 3;
 
 struct MountStatus {
     int schema_version;
@@ -84,6 +89,11 @@ struct MountStatus {
     int index;
     int namespace_dirty;
     int target_terminated;
+    int elapsed_ms;
+    int child_signal;
+    int child_exit;
+    int disposition_errno;
+    char disposition[32];
     char stage[32];
     char source[PATH_MAX];
     char target[PATH_MAX];
@@ -107,6 +117,7 @@ static MountStatus make_mount_status(int ok, const char *stage, int err = 0, int
     status.schema_version = kMountStatusSchemaVersion;
     status.message_type = static_cast<int>(MountMessageType::RESULT);
     status.phase = static_cast<int>(phase);
+    status.child_exit = -1;
     status.ok = ok;
     status.err = err;
     status.index = index;
@@ -118,26 +129,23 @@ static MountStatus make_mount_status(int ok, const char *stage, int err = 0, int
     return status;
 }
 
-static bool write_mount_progress_with_index(int fd, MountPhase phase, int index) {
+// SOCK_SEQPACKET 每包仅含一条消息。首个变更须经父进程确认，
+// 避免在进度尚处队列而父端已超时的窗口内开始修改目标 namespace。
+static bool write_mount_status(int fd, const MountStatus &status) {
+    return TEMP_FAILURE_RETRY(send(fd, &status, sizeof(status), MSG_NOSIGNAL)) == sizeof(status);
+}
+
+static void write_mount_progress(int fd, MountPhase phase, int index = -1) {
     MountStatus progress{};
     progress.schema_version = kMountStatusSchemaVersion;
     progress.message_type = static_cast<int>(MountMessageType::PROGRESS);
     progress.phase = static_cast<int>(phase);
     progress.index = index;
-    copy_status_value(progress.stage, sizeof(progress.stage), mount_phase_name(phase));
-    return fd >= 0 && write_full(fd, &progress, sizeof(progress)) == 0;
-}
-
-static bool write_mount_progress(int fd, MountPhase phase) {
-    return write_mount_progress_with_index(fd, phase, -1);
-}
-
-static bool write_mount_status(int fd, const MountStatus &status) {
-    return fd >= 0 && write_full(fd, &status, sizeof(status)) == 0;
-}
-
-static bool read_mount_status(int fd, MountStatus *status) {
-    return fd >= 0 && status != nullptr && read_full(fd, status, sizeof(*status)) == 0;
+    if (!write_mount_status(fd, progress)) sys__exit(2);
+    if (phase == MountPhase::MUTATING_BASELINE) {
+        char ack;
+        if (TEMP_FAILURE_RETRY(recv(fd, &ack, 1, 0)) != 1 || ack != 1) sys__exit(2);
+    }
 }
 
 static std::string json_escape(const char *value) {
@@ -169,9 +177,7 @@ static std::string json_escape(const char *value) {
     return out.str();
 }
 
-static std::string mount_status_to_json(const MountStatus &status, int pid, int uid,
-                                        MountPhase last_progress_phase = MountPhase::UNKNOWN,
-                                        int last_progress_index = -1) {
+static std::string mount_status_to_json(const MountStatus &status, int pid, int uid) {
     std::ostringstream out;
     out << "{\"schemaVersion\":" << status.schema_version
         << ",\"messageType\":" << status.message_type
@@ -179,11 +185,11 @@ static std::string mount_status_to_json(const MountStatus &status, int pid, int 
         << ",\"stage\":\"" << json_escape(status.stage) << "\""
         << ",\"phase\":" << status.phase
         << ",\"phaseName\":\"" << mount_phase_name(static_cast<MountPhase>(status.phase)) << "\"";
-    if (last_progress_phase != MountPhase::UNKNOWN) {
-        // 仅在 RESULT 缺失（如子进程被看门狗终止）时，以最后进度补足定位信息。
-        out << ",\"lastProgressPhase\":\"" << mount_phase_name(last_progress_phase) << "\""
-            << ",\"lastProgressIndex\":" << last_progress_index;
-    }
+    out << ",\"elapsedMs\":" << status.elapsed_ms
+        << ",\"childSignal\":" << status.child_signal
+        << ",\"childExit\":" << status.child_exit
+        << ",\"targetDisposition\":\"" << status.disposition << "\""
+        << ",\"dispositionErrno\":" << status.disposition_errno;
     out << ",\"errno\":" << status.err
         << ",\"error\":\"" << json_escape(status.err == 0 ? "" : strerror(status.err)) << "\""
         << ",\"failedIndex\":" << status.index
@@ -333,69 +339,139 @@ static ZygoteWaitResult wait_zygote(int pid, int *out_errno) {
     }
 }
 
-/// @see https://android.googlesource.com/platform/frameworks/native/+/master/cmds/dumpstate/DumpstateUtil.cpp#46
-/// 失败原因走 logcat（LOGE）而不是 printf：stdout 会被 daemon 化重定向到 /dev/null，
-/// 走 stdout 会让"挂载子进程卡死/等待超时"这类关键证据彻底丢失。
-static bool waitpid_with_timeout(pid_t pid, int timeout_ms, int *status) {
-    sigset_t child_mask, old_mask;
-    sigemptyset(&child_mask);
-    sigaddset(&child_mask, SIGCHLD);
-    // block SIGCHLD before we check if a process has exited
-    if (sigprocmask(SIG_BLOCK, &child_mask, &old_mask) == -1) {
-        LOGE("*** sigprocmask failed: %s"_iobfs.c_str(), strerror(errno));
-        return false;
-    }
-    // if the child has exited already, handle and reset signals before leaving
-    pid_t child_pid = sys_waitpid(pid, status, WNOHANG);
-    if (child_pid != pid) {
-        if (child_pid > 0) {
-            LOGE("*** Waiting for pid %d, got pid %d instead"_iobfs.c_str(), pid, child_pid);
-            sigprocmask(SIG_SETMASK, &old_mask, nullptr);
-            return false;
-        }
-    } else {
-        sigprocmask(SIG_SETMASK, &old_mask, nullptr);
-        return true;
-    }
-    // wait for a SIGCHLD
-    timespec ts;
-    ts.tv_sec = timeout_ms / 1000;
-    ts.tv_nsec = (timeout_ms % 1000) * 1000000;
-    int ret = TEMP_FAILURE_RETRY(sigtimedwait(&child_mask, nullptr, &ts));
-    int saved_errno = errno;
-    // Set the signals back the way they were.
-    if (sigprocmask(SIG_SETMASK, &old_mask, nullptr) == -1) {
-        LOGE("*** sigprocmask failed: %s"_iobfs.c_str(), strerror(errno));
-        if (ret == 0) {
-            return false;
-        }
-    }
-    if (ret == -1) {
-        errno = saved_errno;
-        if (errno == EAGAIN) {
-            errno = ETIMEDOUT;
-        } else {
-            LOGE("*** sigtimedwait failed: %s"_iobfs.c_str(), strerror(errno));
-        }
-        return false;
-    }
-    child_pid = sys_waitpid(pid, status, WNOHANG);
-    if (child_pid != pid) {
-        if (child_pid != -1) {
-            LOGE("*** Waiting for pid %d, got pid %d instead"_iobfs.c_str(), pid, child_pid);
-        } else {
-            LOGE("*** waitpid failed: %s"_iobfs.c_str(), strerror(errno));
-        }
-        return false;
-    }
-    return true;
+static int64_t mount_now_ms() {
+    timespec now{};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec * 1000LL + now.tv_nsec / 1000000;
 }
 
-static void kill_child_if_stuck(int child) {
-    int status;
-    if (!waitpid_with_timeout(child, 1000, &status) || errno == ETIMEDOUT) {
-        sys_kill(child, SIGKILL);
+// 只等待本次 fork 的子进程。SIGCHLD 可能由其他线程消费，不能据此判定超时。
+// waitpid 已回收或 ECHILD 后绝不再向这个数字 PID 发信号。
+static void reap_mount_child(pid_t child, MountStatus &status, bool abort_child) {
+    int64_t deadline = mount_now_ms() + (abort_child ? 0 : 1000);
+    bool sent_kill = false;
+    for (;;) {
+        int code = 0;
+        const pid_t result = TEMP_FAILURE_RETRY(sys_waitpid(child, &code, WNOHANG));
+        if (result == child) {
+            if (WIFSIGNALED(code)) status.child_signal = WTERMSIG(code);
+            if (WIFEXITED(code)) status.child_exit = WEXITSTATUS(code);
+            return;
+        }
+        if (result < 0) {
+            if (errno != ECHILD) LOGE("mount waitpid failed: %d", errno);
+            return;
+        }
+        if (mount_now_ms() >= deadline) {
+            if (sent_kill) {
+                LOGE("mount child %d did not exit after SIGKILL", child);
+                return;
+            }
+            if (sys_kill(child, SIGKILL) < 0 && errno != ESRCH) {
+                LOGE("mount child SIGKILL failed: %d", errno);
+            }
+            sent_kill = true;
+            deadline = mount_now_ms() + 1000;
+        }
+        usleep(1000);
     }
+}
+
+// 父进程只接受明确的成功或失败。零填充、字符串未终止及相互矛盾的
+// RESULT 都不能覆盖父端已经确认的变更进度。
+static bool valid_child_result(const MountStatus &m, MountPhase confirmed) {
+    if (!m.stage[0] || !memchr(m.stage, 0, sizeof(m.stage)) ||
+        !memchr(m.source, 0, sizeof(m.source)) || !memchr(m.target, 0, sizeof(m.target)) ||
+        m.target_terminated || m.disposition[0] || m.disposition_errno ||
+        m.child_signal || m.child_exit != -1) return false;
+    if (m.ok == 0) {
+        return m.phase == static_cast<int>(MountPhase::COMPLETED) &&
+               !strcmp(m.stage, "success") && !m.namespace_dirty && m.err == 0 &&
+               (confirmed == MountPhase::BASELINE_READY || confirmed == MountPhase::APPLYING_RULES);
+    }
+    return m.ok == -1 && strcmp(m.stage, "success") &&
+           (m.namespace_dirty == 0 || m.namespace_dirty == 1) &&
+           m.phase >= static_cast<int>(MountPhase::NAMESPACE_ENTERED) &&
+           m.phase <= static_cast<int>(MountPhase::ROLLING_BACK) &&
+           !(phase_may_have_dirty_namespace(confirmed) &&
+             m.phase == static_cast<int>(MountPhase::NAMESPACE_ENTERED));
+}
+
+static MountStatus await_mount_result(int fd, pid_t child) {
+    const int64_t started = mount_now_ms();
+    MountPhase phase = MountPhase::PREPARE;
+    int index = -1;
+    int64_t phase_start = started;
+    const auto failure = [&](const char *stage, int error) {
+        return make_mount_status(-1, stage, error, index, nullptr, nullptr, phase,
+                                 phase_may_have_dirty_namespace(phase));
+    };
+    MountStatus status{};
+    bool got_result = false;
+    for (;;) {
+        const int phase_ms = 1000 * mount_transaction::timeout_seconds(
+                static_cast<mount_transaction::Phase>(phase));
+        const auto remaining = std::min(started + mount_transaction::kTransactionTimeoutMs,
+                                        phase_start + phase_ms) - mount_now_ms();
+        pollfd event{fd, POLLIN, 0};
+        const int ready = remaining > 0 ? poll(&event, 1, static_cast<int>(remaining)) : 0;
+        if (ready == 0) {
+            status = failure("child_result_timeout", ETIMEDOUT);
+            break;
+        }
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            status = failure("child_channel_error", errno);
+            break;
+        }
+        MountStatus message{};
+        const auto size = recv(fd, &message, sizeof(message), MSG_DONTWAIT | MSG_TRUNC);
+        if (size < 0) {
+            if (errno == EINTR || errno == EAGAIN) continue;
+            status = failure("child_channel_error", errno);
+            break;
+        }
+        if (size == 0) {
+            status = failure("child_exited", EPIPE);
+            break;
+        }
+        if (size != sizeof(message) || message.schema_version != kMountStatusSchemaVersion) {
+            status = failure("child_protocol_error", EPROTO);
+            break;
+        }
+        if (message.message_type == static_cast<int>(MountMessageType::RESULT)) {
+            if (!valid_child_result(message, phase)) {
+                status = failure("child_protocol_error", EPROTO);
+                break;
+            }
+            status = message;
+            got_result = true;
+            break;
+        }
+        if (message.message_type != static_cast<int>(MountMessageType::PROGRESS) ||
+            message.phase < static_cast<int>(MountPhase::NAMESPACE_ENTERED) ||
+            message.phase > static_cast<int>(MountPhase::ROLLING_BACK) ||
+            (phase_may_have_dirty_namespace(phase) &&
+             message.phase == static_cast<int>(MountPhase::NAMESPACE_ENTERED))) {
+            status = failure("child_protocol_error", EPROTO);
+            break;
+        }
+        const auto next = static_cast<MountPhase>(message.phase);
+        if (next == MountPhase::MUTATING_BASELINE) {
+            const char ack = 1;
+            if (send(fd, &ack, 1, MSG_NOSIGNAL | MSG_DONTWAIT) != 1) {
+                status = failure("child_channel_error", errno);
+                break;
+            }
+        }
+        if (phase != next) phase_start = mount_now_ms();
+        phase = next;
+        index = message.index;
+    }
+    status.elapsed_ms = static_cast<int>(mount_now_ms() - started);
+    close(fd);
+    reap_mount_child(child, status, !got_result && strcmp(status.stage, "child_exited") != 0);
+    return status;
 }
 
 /// 解析 /proc/<pid>/stat 第 22 字段（starttime）：PID 被系统复用后该值必然变化。
@@ -506,20 +582,36 @@ static bool read_target_identity(
     return true;
 }
 
-/// 仅当目标身份仍与事务登记一致时才允许 SIGKILL；
-/// PID 已被复用的新进程绝不能因旧事务被误杀。
-static bool terminate_target_if_same(pid_t pid, unsigned long long expected_start_time) {
-    unsigned long long observed_start_time = 0;
-    if (!read_process_start_time(pid, &observed_start_time)) {
-        // 无法读取身份时仅探测存活：已消失即视为达成，不再补刀。
-        const int probe = sys_kill(pid, 0);
-        return probe < 0 && errno == ESRCH;
+// 在复核前取得 pidfd，避免复核和发信号之间 PID 被复用。
+// 不支持 pidfd 的内核沿用 starttime 复核，并额外校验 UID。
+static void terminate_target_if_same(pid_t pid, uid_t uid, unsigned long long expected_start_time,
+                                     MountStatus &status) {
+    const auto record = [&](const char *reason, bool resolved, int error = 0) {
+        copy_status_value(status.disposition, sizeof(status.disposition), reason);
+        status.disposition_errno = error;
+        // 兼容旧客户端。true 表示原目标已处置，无须追加整包强停。
+        status.target_terminated = resolved;
+    };
+    android::base::unique_fd handle(static_cast<int>(syscall(__NR_pidfd_open, pid, 0)));
+    const int open_error = errno;
+    if (handle.get() < 0 && open_error == ESRCH) return record("already_gone", true);
+    unsigned long long observed = 0;
+    if (!read_target_identity(pid, uid, &observed)) {
+        const int error = errno;
+        if (error == ESTALE) return record("identity_changed", true);
+        if (sys_kill(pid, 0) < 0 && errno == ESRCH) return record("already_gone", true);
+        return record("identity_error", false, error);
     }
-    if (observed_start_time != expected_start_time) {
-        // 原目标进程已退出且 PID 被复用，不能终止新进程。
-        return true;
+    if (observed != expected_start_time) return record("identity_changed", true);
+    if (handle.get() < 0 && open_error != ENOSYS) {
+        return record("pidfd_error", false, open_error);
     }
-    return sys_kill(pid, SIGKILL) == 0 || errno == ESRCH;
+    const auto result = handle.get() >= 0
+            ? syscall(__NR_pidfd_send_signal, handle.get(), SIGKILL, nullptr, 0)
+            : sys_kill(pid, SIGKILL);
+    if (result == 0) return record("signal_sent", true);
+    if (errno == ESRCH) return record("already_gone", true);
+    record("signal_failed", false, errno);
 }
 
 /// 将 /storage 整体重建为该 user 的 baseline 视图：
@@ -564,19 +656,20 @@ static MountStatus restore_storage_baseline(bool useSdcardFs, const std::string 
                              MountPhase::BASELINE_READY);
 }
 
-static bool switch_mnt_ns(int pid) {
-    std::string mnt = StringPrintf("/proc/%d/ns/mnt"_iobfs.c_str(), pid);
-    int nsFd = TEMP_FAILURE_RETRY(sys_open(mnt.c_str(), O_RDONLY | O_CLOEXEC, 0));
+static bool switch_mnt_ns(const char *path) {
+    int nsFd = TEMP_FAILURE_RETRY(sys_open(path, O_RDONLY | O_CLOEXEC, 0));
     if (nsFd == -1) {
-        LOGE("Unable to open %s"_iobfs.c_str(), mnt.c_str());
         return false;
     }
     if (setns(nsFd, CLONE_NEWNS) != 0) {
-        LOGE("Failed to setns %s"_iobfs.c_str(), strerror(errno));
-        close(nsFd);
+        const int error = errno;
+        sys_close(nsFd);
+        errno = error;
         return false;
     }
-    close(nsFd);
+    // sys_fork 子进程继承了多线程父进程的 fdsan 标签快照。
+    // 仅对本函数 sys_open 获得的独占描述符使用配对的 sys_close。
+    sys_close(nsFd);
     return true;
 }
 
@@ -619,73 +712,32 @@ namespace Mount {
                                      nullptr, MountPhase::PREPARE);
         }
         int sv[2];
-        if (socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) != 0) {
+        if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
             LOGE("%s"_iobfs.c_str(), "Failed to create Unix-domain socket pair"_iobfs.c_str());
             return make_mount_status(-1, "socketpair", errno, -1, nullptr, nullptr,
                                      MountPhase::NAMESPACE_ENTERED);
         }
         int child_pid = sys_fork();
-        if (child_pid) {
-            // In the parent process.
-            if (child_pid == -1) {
-                const int saved_errno = errno;
-                close(sv[0]);
-                close(sv[1]);
-                return make_mount_status(-1, "fork", saved_errno, -1, nullptr, nullptr,
-                                         MountPhase::NAMESPACE_ENTERED);
-            } else {
-                int sock = sv[0];
-                set_socket_timeout(sock, 1);
-                // 消息循环：PROGRESS 记录最后进度用于超时定位，RESULT 终止循环。
-                MountStatus status{};
-                bool got_result = false;
-                MountPhase last_progress_phase = MountPhase::UNKNOWN;
-                int last_progress_index = -1;
-                while (!got_result) {
-                    MountStatus message{};
-                    if (!read_mount_status(sock, &message)) {
-                        // Child stuck, kill it.
-                        sys_kill(child_pid, SIGKILL);
-                        status = make_mount_status(-1, "child_result_timeout",
-                                                   errno == 0 ? ETIMEDOUT : errno);
-                        break;
-                    }
-                    if (static_cast<MountMessageType>(message.message_type)
-                        == MountMessageType::PROGRESS) {
-                        last_progress_phase = static_cast<MountPhase>(message.phase);
-                        last_progress_index = message.index;
-                        continue;
-                    }
-                    status = message;
-                    got_result = true;
-                }
-                close(sv[0]);
-                close(sv[1]);
-                // setns() may stuck the child, kill if this happen.
-                kill_child_if_stuck(child_pid);
-                if (!got_result && last_progress_phase != MountPhase::UNKNOWN) {
-                    // 超时场景：以最后进度阶段补足定位信息，stage 保留超时标记。
-                    copy_status_value(status.stage, sizeof(status.stage), "child_result_timeout");
-                    status.phase = static_cast<int>(last_progress_phase);
-                    status.index = last_progress_index;
-                    // 超时时若最后进度处于变异阶段，保守判定 namespace 可能已脏。
-                    if (phase_may_have_dirty_namespace(last_progress_phase)) {
-                        status.namespace_dirty = 1;
-                    }
-                }
-                if (status.namespace_dirty != 0) {
-                    // namespace 已污染且无法确认恢复：按安全策略终止目标应用，
-                    // 终止前强制复核身份，绝不误杀 PID 复用后的新进程。
-                    status.target_terminated =
-                            terminate_target_if_same(pid, target_start_time) ? 1 : 0;
-                }
-                return status;
-            }
+        if (child_pid < 0) {
+            const int error = errno;
+            close(sv[0]);
+            close(sv[1]);
+            return make_mount_status(-1, "fork", error, -1, nullptr, nullptr, MountPhase::PREPARE);
         }
+        if (child_pid > 0) {
+            close(sv[1]);
+            auto status = await_mount_result(sv[0], child_pid);
+            if (status.namespace_dirty) {
+                terminate_target_if_same(pid, static_cast<uid_t>(uid), target_start_time, status);
+            }
+            return status;
+        }
+        sys_close(sv[0]);
         int sock = sv[1];
         // In the child process we switch to the new namespace and start mounting,
         // so that all mount operations will not affect parent process.
-        if (!switch_mnt_ns(pid)) {
+        const auto namespace_path = StringPrintf("/proc/%d/ns/mnt"_iobfs.c_str(), pid);
+        if (!switch_mnt_ns(namespace_path.c_str())) {
             fail_child(sock, "setns", errno == 0 ? EPERM : errno, -1, nullptr, nullptr,
                        MountPhase::NAMESPACE_ENTERED);
         }
@@ -853,7 +905,7 @@ namespace Mount {
 #endif // REMOUNT_STORAGE
         // Mount as user wish.
         for (int i = 0, length = env->GetArrayLength(jsources); i < length; i++) {
-            write_mount_progress_with_index(sock, MountPhase::APPLYING_RULES, i);
+            write_mount_progress(sock, MountPhase::APPLYING_RULES, i);
             auto jsource = (jstring) env->GetObjectArrayElement(jsources, i);
             if (jsource == nullptr) {
                 rollback_and_fail("invalid_source", EINVAL, i);
@@ -892,8 +944,7 @@ namespace Mount {
         }
         write_mount_status(sock, make_mount_status(0, "success", 0, -1, nullptr, nullptr,
                                                    MountPhase::COMPLETED));
-        close(sv[0]);
-        close(sv[1]);
+        sys_close(sock);
         sys__exit(0);
         return make_mount_status(0, "success");
     }

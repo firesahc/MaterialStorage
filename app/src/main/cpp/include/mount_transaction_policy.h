@@ -11,6 +11,8 @@ enum class Phase : int {
     ROLLING_BACK = 5,
 };
 
+// 同一阶段的规则进度不得无限续期。
+constexpr int kTransactionTimeoutMs = 30'000;
 constexpr int kSafePhaseTimeoutSeconds = 3;
 constexpr int kMutationPhaseTimeoutSeconds = 15;
 

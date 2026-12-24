@@ -257,7 +257,8 @@ class Mounter {
         val code = when {
             result.namespaceDirty && disposition.forceStopTargetPackage ->
                 ErrorCodes.MOUNT_SAFETY_STOP
-            result.namespaceDirty -> ErrorCodes.MOUNT_ROLLBACK_FAILED
+            // 未收到 RESULT 时按最后进度保守处置，不能据此声称子进程执行过回滚。
+            result.stage == "baseline_recovery_failed" -> ErrorCodes.MOUNT_ROLLBACK_FAILED
             result.stage == "target_identity" -> ErrorCodes.MOUNT_IDENTITY_MISMATCH
             else -> mountErrorCodeForStage(result.stage)
         }
@@ -276,7 +277,7 @@ class Mounter {
                 append("stage=").append(result.stage)
                 if (result.phase >= 0) append(" phase=").append(result.phaseName)
                 if (result.namespaceDirty) append(" dirty=true")
-                if (result.targetTerminated) append(" targetTerminated=true")
+                result.transactionEvidence.forEach { append(' ').append(it) }
                 if (disposition.forceStopTargetPackage) {
                     append(" safetyStop=").append(if (forceStopSucceeded) "ok" else "failed")
                 }

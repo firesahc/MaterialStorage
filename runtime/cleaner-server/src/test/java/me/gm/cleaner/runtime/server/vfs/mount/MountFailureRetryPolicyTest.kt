@@ -8,6 +8,22 @@ import org.junit.Test
 
 class MountFailureRetryPolicyTest {
     @Test
+    fun 子进程异常退出只允许在变更前重试() {
+        for (stage in listOf("child_exited", "child_channel_error", "child_result_timeout")) {
+            assertTrue(MountFailureRetryPolicy.classify(stage, 32, false, false).retryable)
+            val resolved = MountFailureRetryPolicy.classify(stage, 32, true, true)
+            assertFalse(resolved.retryable)
+            assertFalse(resolved.forceStopTargetPackage)
+            val unresolved = MountFailureRetryPolicy.classify(stage, 32, true, false)
+            assertFalse(unresolved.retryable)
+            assertTrue(unresolved.forceStopTargetPackage)
+        }
+        assertFalse(MountFailureRetryPolicy.classify("child_protocol_error", 71, false, false).retryable)
+        assertEquals(ErrorCodes.MOUNT_PROC_TIMEOUT, mountErrorCodeForStage("child_result_timeout"))
+        assertEquals(ErrorCodes.MOUNT_INTERNAL_FAILED, mountErrorCodeForStage("child_exited"))
+    }
+
+    @Test
     fun `worker安全超时允许退避重试`() {
         val disposition = MountFailureRetryPolicy.classify(
             stage = "child_result_timeout",

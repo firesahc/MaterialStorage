@@ -295,13 +295,28 @@ object RuntimeFileUtils {
         val schemaVersion: Int = 0,
         /** 事务阶段数值，见 native MountPhase；-1 表示未知。 */
         val phase: Int = -1,
-        /** 事务阶段名（args/zygote_wait/namespace/baseline/rules/report/unknown）。 */
+        /** 结果阶段或未收到结果时父端最后确认的进度。 */
         val phaseName: String = "unknown",
-        /** 目标命名空间可能残留部分效果（预留：当前实现恒 false）。 */
+        /** 目标命名空间可能残留部分效果。 */
         val namespaceDirty: Boolean = false,
-        /** 污染处置中已安全终止目标应用（仅 namespaceDirty 时可能为 true）。 */
+        /** 兼容标记。原目标已消失、身份变化或信号已发送时为 true。 */
         val targetTerminated: Boolean = false,
+        val elapsedMs: Int = 0,
+        val childSignal: Int = 0,
+        val childExit: Int = -1,
+        val targetDisposition: String = "",
+        val dispositionErrno: Int = 0,
     ) {
+        val transactionEvidence: List<String>
+            get() = buildList {
+                if (elapsedMs > 0) add("elapsedMs=$elapsedMs")
+                if (childSignal > 0) add("childSignal=$childSignal")
+                if (childExit >= 0) add("childExit=$childExit")
+                if (targetDisposition.isNotBlank()) add("targetDisposition=$targetDisposition")
+                else if (targetTerminated) add("targetTerminated=true")
+                if (dispositionErrno != 0) add("dispositionErrno=$dispositionErrno")
+            }
+
         val reason: String
             get() = if (success) {
                 "success"
@@ -313,6 +328,7 @@ object RuntimeFileUtils {
                     if (error.isNotBlank()) add("error=$error")
                     if (failedIndex >= 0) add("index=$failedIndex")
                     if (namespaceDirty) add("dirty=true")
+                    addAll(transactionEvidence)
                     // source/target 为挂载规则坐标，仅进入结构化字段与诊断包，
                     // 不再拼接进 reason 以免明文路径进入常规日志。
                 }.joinToString(", ")
@@ -334,6 +350,11 @@ object RuntimeFileUtils {
                     phaseName = root.optString("phaseName", "unknown"),
                     namespaceDirty = root.optBoolean("namespaceDirty", false),
                     targetTerminated = root.optBoolean("targetTerminated", false),
+                    elapsedMs = root.optInt("elapsedMs", 0),
+                    childSignal = root.optInt("childSignal", 0),
+                    childExit = root.optInt("childExit", -1),
+                    targetDisposition = root.optString("targetDisposition", ""),
+                    dispositionErrno = root.optInt("dispositionErrno", 0),
                 )
             }
         }

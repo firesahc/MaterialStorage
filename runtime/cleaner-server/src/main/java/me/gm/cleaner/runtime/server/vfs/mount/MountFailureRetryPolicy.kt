@@ -20,6 +20,7 @@ internal object MountFailureRetryPolicy {
         "target_identity",
         "target_gone",
         "namespace_transaction_timeout",
+        "child_protocol_error",
         "namespace_rollback_failed",
         "baseline_recovery_failed",
     )
@@ -74,7 +75,7 @@ internal object MountFailureRetryPolicy {
     ): MountFailureDisposition {
         if (namespaceDirty) {
             // namespace 已污染且无法确认恢复：目标应用可能运行在脏视图上，
-            // 必须安全停止；若 native 已终止过则无需重复处置。
+            // 原目标已退出、已换身份或已发送信号时无需追加整包处置。
             return MountFailureDisposition(
                 retryable = false,
                 forceStopTargetPackage = !targetTerminated,
