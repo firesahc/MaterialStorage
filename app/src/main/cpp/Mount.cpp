@@ -656,6 +656,13 @@ static MountStatus restore_storage_baseline(bool useSdcardFs, const std::string 
                              MountPhase::BASELINE_READY);
 }
 
+static void fail_namespace_entry(int sock, pid_t pid, int error) {
+    // ns/mnt 不可读时仍可能有活进程，只有 PID 目录也消失才按退出处理。
+    const bool gone = classify_target_path_error(pid, error) == ZygoteWaitResult::GONE;
+    fail_child(sock, gone ? "target_gone" : "setns", error == 0 ? EPERM : error,
+               -1, nullptr, nullptr, MountPhase::NAMESPACE_ENTERED);
+}
+
 static bool switch_mnt_ns(const char *path) {
     int nsFd = TEMP_FAILURE_RETRY(sys_open(path, O_RDONLY | O_CLOEXEC, 0));
     if (nsFd == -1) {
@@ -738,8 +745,7 @@ namespace Mount {
         // so that all mount operations will not affect parent process.
         const auto namespace_path = StringPrintf("/proc/%d/ns/mnt"_iobfs.c_str(), pid);
         if (!switch_mnt_ns(namespace_path.c_str())) {
-            fail_child(sock, "setns", errno == 0 ? EPERM : errno, -1, nullptr, nullptr,
-                       MountPhase::NAMESPACE_ENTERED);
+            fail_namespace_entry(sock, pid, errno);
         }
         // setns 后二次确认身份：采集与进入之间目标若死亡且 PID 被复用，
         // 继续操作会把挂载打进无关进程的 namespace。

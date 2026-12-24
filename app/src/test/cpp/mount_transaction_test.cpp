@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <sched.h>
 #include <android/fdsan.h>
+#include "android-base/stringprintf.cpp"
 
 static int expected_fd = -1;
 static bool simulate_failure;
@@ -62,6 +63,9 @@ int main() {
         sys__exit(0);
     });
     assert(tagged.child_exit == 0 && tagged.child_signal == 0);
+    // ns/mnt 缺失但 PID 仍在，保留真实失败及原始 errno。
+    const auto live = run_child([](int fd) { fail_namespace_entry(fd, getpid(), ENOENT); });
+    assert(!strcmp(live.stage, "setns") && live.err == ENOENT && !live.namespace_dirty);
     const auto good = run_child([](int fd) {
         enter_mutation(fd);
         usleep(1200000);
@@ -117,6 +121,13 @@ int main() {
     assert(waitpid(child, &code, 0) == child && WIFSIGNALED(code) && WTERMSIG(code) == SIGKILL);
     terminate_target_if_same(child, getuid(), start, disposition);
     assert(!strcmp(disposition.disposition, "already_gone"));
+    for (int error : {ENOENT, ESRCH, EPERM, EACCES}) {
+        const auto result = run_child([child, error](int fd) {
+            fail_namespace_entry(fd, child, error);
+        });
+        const char *stage = error == ENOENT || error == ESRCH ? "target_gone" : "setns";
+        assert(!strcmp(result.stage, stage) && result.err == error && !result.namespace_dirty);
+    }
     printf("PASS mount transaction: safe=%dms dirty=%dms delayed success=%dms\n",
            clean.elapsed_ms, dirty.elapsed_ms, good.elapsed_ms);
 }
