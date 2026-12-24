@@ -7,10 +7,6 @@ import me.gm.cleaner.runtime.server.recording.FileSystemObserver
 import me.gm.cleaner.runtime.server.lifecycle.ObserverManager
 import org.json.JSONException
 import org.json.JSONObject
-import java.io.File
-import java.io.FileOutputStream
-import java.nio.file.Files
-import java.nio.file.LinkOption
 
 /**
  * 文件系统事件消费者（游标持久化版）。
@@ -20,12 +16,6 @@ import java.nio.file.LinkOption
  */
 object FileSystemEventConsumer {
     private const val TAG = "FileSystemEventConsumer"
-
-    /** consumed/ 目录归档保留时长：24 小时 */
-    private const val CONSUMED_TTL_MS = 24 * 60 * 60 * 1000L
-
-    /** consumed/ 目录最大文件数上限，超过时触发清理最旧文件 */
-    private const val CONSUMED_MAX_FILES = 10000
 
     @Volatile
     private var cursor: String = ""
@@ -78,10 +68,10 @@ object FileSystemEventConsumer {
      * 拉取并消费所有未处理事件。
      * @return 消费的事件数量
      */
-    fun pollAndConsume(): Int {
+    internal fun pollAndConsume(forceScan: Boolean): Int {
         // 信号熔断：signal 未变化表示无新事件，跳过文件系统扫描（listFiles）以节省 tmpfs I/O
         val signalTime = DataBus.getSignalTimestamp(DataBusProtocol.SIGNAL_FILESYSTEM_EVENTS_CHANGED)
-        if (signalTime <= lastSignalTimestamp && lastSignalTimestamp > 0) {
+        if (!forceScan && signalTime <= lastSignalTimestamp && lastSignalTimestamp > 0) {
             // 清理独立于消费流程：静默队列（无新事件）仍需回收过期文件，
             // 否则低流量队列的保留期形同虚设。节流在 maybePruneQueue 内部。
             maybePruneQueue()
@@ -187,7 +177,7 @@ object FileSystemEventConsumer {
 
                 // 归档到 consumed/ 目录，保留事件记录供审计。
                 // 归档失败视为基础设施故障：不推进游标，下轮重放（原文仍在队列目录）。
-                if (!archiveEvent(eventJson)) {
+                if (!EventArchive.archiveEvent(eventJson)) {
                     Log.e(TAG, "Failed to archive event ${eventFile.name}, keeping cursor")
                     failed = true
                     break
@@ -216,9 +206,9 @@ object FileSystemEventConsumer {
         }
 
         // 定期清理过期归档事件
-        cleanupConsumed()
+        EventArchive.cleanupConsumed()
         // 有界保留：清理本轮已确认消费的源事件与过期毒丸证据。
-        // 执行前提是线程亲缘性——pollOnce 只在 EventConsumerScheduler 的
+        // 执行前提是线程亲缘性——消费只在 EventConsumerScheduler 的
         // HandlerThread 上执行，prepare() 不触发清理；@Volatile 仅保证可见性。
         maybePruneQueue()
         return consumed
@@ -300,49 +290,6 @@ object FileSystemEventConsumer {
     }
 
     /**
-     * 清理 consumed/ 目录中超过 TTL 的归档事件文件，避免 tmpfs 空间占满。
-     * 阈值双重控制：过期时间（CONSUMED_TTL_MS）+ 最大文件数（CONSUMED_MAX_FILES）。
-     */
-    private fun cleanupConsumed() {
-        val consumedDir = File(DataBus.BUS_ROOT, "events/consumed")
-        if (!Files.isDirectory(consumedDir.toPath(), LinkOption.NOFOLLOW_LINKS)) return
-
-        val files = consumedDir.listFiles()
-            ?.filter {
-                Files.isRegularFile(it.toPath(), LinkOption.NOFOLLOW_LINKS) &&
-                        it.name.endsWith(".json")
-            }
-            ?.sortedBy { it.name }  // 按文件名排序（内含时间戳）
-            ?: return
-
-        if (files.isEmpty()) return
-
-        val now = System.currentTimeMillis()
-        val thresholdTime = now - CONSUMED_TTL_MS
-
-        var deleted = 0
-        // 第一遍：删除超过 TTL 的文件
-        for (file in files) {
-            if (file.lastModified() < thresholdTime && file.delete()) {
-                deleted++
-            }
-        }
-        // 第二遍：如果仍超过最大文件数，从最旧的开始删除
-        val remaining = files.size - deleted
-        if (remaining > CONSUMED_MAX_FILES) {
-            val excess = remaining - CONSUMED_MAX_FILES
-            val sorted = files.filter { it.exists() }.sortedBy { it.name }
-            for (i in 0 until minOf(excess, sorted.size)) {
-                if (sorted[i].delete()) deleted++
-            }
-        }
-
-        if (deleted > 0) {
-            Log.d(TAG, "cleanupConsumed: deleted $deleted files, remaining=${files.size - deleted}")
-        }
-    }
-
-    /**
      * 隔离毒丸并推进游标：quarantine 落盘成功后才写游标；任一步失败返回 false，
      * 调用方不得宣称已消费。隔离文件名确定，重复隔离幂等覆盖。
      */
@@ -362,8 +309,9 @@ object FileSystemEventConsumer {
             Log.e(TAG, "Failed to quarantine event ${event.name}, keeping cursor")
             return false
         }
-        DataBus.clearEventAttempt(DataBusProtocol.EVENT_FILESYSTEM, event.name)
-        return advanceCursor(event)
+        if (!advanceCursor(event)) return false
+        clearAttemptAfterAdvance(event.name)
+        return true
     }
 
     private fun advanceCursor(event: DataBusProtocol.EventFile): Boolean {
@@ -397,45 +345,5 @@ object FileSystemEventConsumer {
             lastAt = now
             Log.w(TAG, message)
         }
-    }
-
-    /**
-     * 归档已消费事件到 consumed/ 目录。
-     * 使用时间戳+随机数命名文件（不含事件序列号），避免浪费 DataBus 全局序列号计数器。
-     * @return true 归档成功；false 基础设施故障，调用方须保留游标重试。
-     */
-    private fun archiveEvent(content: String): Boolean {
-        if (!DataBus.ensureInitialized()) return false
-        val consumedDir = File(DataBus.BUS_ROOT, "events/consumed")
-        if (!Files.isDirectory(consumedDir.toPath(), LinkOption.NOFOLLOW_LINKS)) return false
-
-        val now = System.currentTimeMillis()
-        val rand = ((Math.random() * 0xFFFF).toInt() and 0xFFFF)
-        val filename = "$now-$rand.json"
-        val tmpFile = try {
-            Files.createTempFile(consumedDir.toPath(), "$filename-", ".tmp").toFile()
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to create consumed archive temp file", e)
-            return false
-        }
-        val targetFile = File(consumedDir, filename)
-
-        try {
-            FileOutputStream(tmpFile).use { fos ->
-                fos.write(content.toByteArray(Charsets.UTF_8))
-                fos.flush()
-                fos.fd.sync()
-            }
-            if (!tmpFile.renameTo(targetFile)) {
-                Log.e(TAG, "Failed to rename consumed archive: $filename")
-                tmpFile.delete()
-                return false
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to archive consumed event", e)
-            tmpFile.delete()
-            return false
-        }
-        return true
     }
 }

@@ -269,24 +269,41 @@ object DataBus {
     fun readEventFiles(queue: String, afterCursor: String): List<DataBusProtocol.EventFile> {
         if (!isValidEventQueue(queue)) return emptyList()
         val eventDir = File("$BUS_ROOT/$DIR_EVENTS/$queue")
-        if (!eventDir.exists()) return emptyList()
-
         return try {
-            eventDir.listFiles()
-                ?.filter {
-                    isEventFile(it) && it.name > afterCursor
-                }
-                ?.sortedBy { it.name }
-                ?.mapNotNull { file ->
-                    readRegularText(file, "events/$queue/${file.name}")?.let {
-                        DataBusProtocol.EventFile(file.name, it)
-                    }
-                }
-                ?: emptyList()
+            readEventPrefix(
+                eventDir.listFiles() ?: return emptyList(), afterCursor,
+                read = { file -> readRegularText(file, "events/$queue/${file.name}") },
+                report = { file, error -> Log.e(TAG, "Unreadable event $queue/${file.name}", error) },
+            )
         } catch (e: Exception) {
             Log.e(TAG, "Failed to read events from $queue", e)
             emptyList()
         }
+    }
+
+    /** 只返回连续可读的前缀。初筛后文件消失、类型改变或读取失败时，不可越过它提交后续事件。 */
+    internal fun readEventPrefix(
+        files: Array<File>,
+        afterCursor: String,
+        read: (File) -> String?,
+        report: (File, Exception?) -> Unit,
+    ): List<DataBusProtocol.EventFile> {
+        val pending = files.filter { isEventFile(it) && it.name > afterCursor }.sortedBy { it.name }
+        val result = ArrayList<DataBusProtocol.EventFile>()
+        for (file in pending) {
+            val content = try {
+                read(file)
+            } catch (e: Exception) {
+                report(file, e)
+                break
+            }
+            if (content == null) {
+                report(file, null)
+                break
+            }
+            result.add(DataBusProtocol.EventFile(file.name, content))
+        }
+        return result
     }
 
     /**

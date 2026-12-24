@@ -32,10 +32,7 @@ class LayerOrchestrator(
     private val hookRecoveryCoordinator = HookRecoveryCoordinator(
         server = server,
         mediaProviderRecoveryStrategy = mediaProviderRecoveryStrategy,
-        onReconnectReady = {
-            eventConsumerScheduler.pollOnce()
-            eventConsumerScheduler.start()
-        },
+        onReconnectReady = eventConsumerScheduler::requestRescan,
     )
     private val statusAggregator = RuntimeStatusAggregator(server) {
         RuntimeRecoverySnapshot(
@@ -94,8 +91,6 @@ class LayerOrchestrator(
 
         server.sendBinderToManger(server.cleanerService)
 
-        eventConsumerScheduler.prepare()
-        eventConsumerScheduler.pollOnce()
         eventConsumerScheduler.start()
 
         Log.i(TAG, "initialize done")

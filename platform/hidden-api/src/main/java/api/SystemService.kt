@@ -475,8 +475,15 @@ object SystemService {
     @JvmStatic
     @Throws(RemoteException::class)
     fun startActivity(intent: Intent?, mimeType: String?, userId: Int) {
+        startActivityWithResult(intent, mimeType, userId)
+    }
+
+    /** 让需要确认系统受理的消费者检查 AMS 结果，保留原有异步通知接口。 */
+    @JvmStatic
+    @Throws(RemoteException::class)
+    fun startActivityWithResult(intent: Intent?, mimeType: String?, userId: Int): Int {
         val am = activityManager ?: throw RemoteException("can't get IActivityManager")
-        am.startActivityAsUser(
+        return am.startActivityAsUser(
             null, if (Os.getuid() == 2000) "com.android.shell" else null, intent, mimeType,
             null, null, 0, 0, null, null, userId
         )

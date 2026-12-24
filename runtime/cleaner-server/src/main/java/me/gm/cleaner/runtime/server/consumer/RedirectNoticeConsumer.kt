@@ -76,10 +76,10 @@ object RedirectNoticeConsumer {
      * 拉取并消费未处理的提示事件。
      * @return 消费的事件数量
      */
-    fun pollAndConsume(): Int {
+    internal fun pollAndConsume(forceScan: Boolean): Int {
         val srv = server ?: return 0
         val signalTime = DataBus.getSignalTimestamp(DataBusProtocol.SIGNAL_REDIRECT_NOTICE_EVENTS_CHANGED)
-        if (signalTime <= lastSignalTimestamp && lastSignalTimestamp > 0) {
+        if (!forceScan && signalTime <= lastSignalTimestamp && lastSignalTimestamp > 0) {
             // 清理独立于消费流程：静默队列仍需回收过期文件（节流在内部）。
             maybePruneQueue()
             return 0
@@ -116,24 +116,14 @@ object RedirectNoticeConsumer {
                 }
                 val timeMillis = event.optLong("timeMillis", 0L)
 
-                // TTL 检查：业务性跳过，推进游标
-                if (timeMillis > 0 && System.currentTimeMillis() - timeMillis > EVENT_TTL_MS) {
-                    skipped++
-                    if (!advanceCursor(eventFile)) {
-                        failed = true
-                        break
-                    }
-                    clearAttemptAfterAdvance(eventFile.name)
-                    continue
-                }
-
                 val packageName = event.optString("packageName", "")
                 val originalPath = event.optString("originalPath", "")
                 val mountedPath = event.optString("mountedPath", "")
                 val reason = event.optString("reason", "REDIRECTED_TO_INTERNAL")
                 val type = event.optString("type", "")
 
-                if (packageName.isEmpty()) {
+                val expired = timeMillis > 0 && System.currentTimeMillis() - timeMillis > EVENT_TTL_MS
+                if (!expired && packageName.isEmpty()) {
                     skipped++
                     if (!quarantineAndAdvance(
                             eventFile, eventJson,
@@ -147,50 +137,24 @@ object RedirectNoticeConsumer {
                     continue
                 }
 
-                // denylist 检查：业务性跳过，推进游标
-                if (ServicePreferences.denylist.contains(packageName)) {
-                    skipped++
-                    if (!advanceCursor(eventFile)) {
-                        failed = true
-                        break
-                    }
-                    clearAttemptAfterAdvance(eventFile.name)
-                    continue
-                }
-
-                try {
-                    // 通过控制面方法触发 UI 广播（Java 侧，避免 Kotlin stub Intent 问题）
-                    when (reason) {
-                        "MEDIA_NOT_FOUND", "MEDIA_NOT_FOUND_AGGRESSIVE" -> {
+                val outcome = try {
+                    when {
+                        expired -> NoticeOutcome.EXPIRED
+                        ServicePreferences.denylist.contains(packageName) -> NoticeOutcome.DENIED
+                        reason == "MEDIA_NOT_FOUND" || reason == "MEDIA_NOT_FOUND_AGGRESSIVE" -> {
                             val path = originalPath.ifBlank { mountedPath }
-                            if (path.isBlank()) {
-                                skipped++
-                                if (!advanceCursor(eventFile)) {
-                                    failed = true
-                                    break
-                                }
-                                clearAttemptAfterAdvance(eventFile.name)
-                                continue
-                            }
-                            srv.noticeDispatcher.showMediaNotFoundNotice(
-                                packageName,
-                                path,
-                                reason == "MEDIA_NOT_FOUND_AGGRESSIVE",
+                            if (path.isBlank()) NoticeOutcome.EMPTY_PATH
+                            else NoticeOutcome.fromStartResult(
+                                srv.noticeDispatcher.showMediaNotFoundNotice(
+                                    packageName, path, reason == "MEDIA_NOT_FOUND_AGGRESSIVE",
+                                ),
                             )
                         }
-                        else -> {
-                            // 如果 mountedPath 已作为目录存在，跳过保存提示（文件已可访问）
-                            if (mountedPath.isNotEmpty() && java.io.File(mountedPath).isDirectory) {
-                                skipped++
-                                if (!advanceCursor(eventFile)) {
-                                    failed = true
-                                    break
-                                }
-                                clearAttemptAfterAdvance(eventFile.name)
-                                continue
-                            }
-                            srv.noticeDispatcher.showRedirectNotice(packageName, originalPath, mountedPath, type)
-                        }
+                        mountedPath.isNotEmpty() && java.io.File(mountedPath).isDirectory ->
+                            NoticeOutcome.ACCESSIBLE
+                        else -> NoticeOutcome.fromStartResult(
+                            srv.noticeDispatcher.showRedirectNotice(packageName, originalPath, mountedPath, type),
+                        )
                     }
                 } catch (e: Exception) {
                     val infra = EventConsumePolicy.isInfrastructureFault(e)
@@ -229,12 +193,17 @@ object RedirectNoticeConsumer {
                         }
                     }
                 }
-                consumed++
-                if (!advanceCursor(eventFile)) {
-                    Log.e(TAG, "Failed to persist cursor for ${eventFile.name}, keeping cursor")
+                // 归档失败与游标写失败都不能计入分发重试预算，任一步失败保留队首。
+                if (!outcome.commit(
+                        archive = { EventArchive.archiveEvent(eventJson, it) },
+                        advance = { advanceCursor(eventFile) },
+                    )
+                ) {
+                    Log.e(TAG, "Failed to archive or commit notice ${eventFile.name}, keeping cursor")
                     failed = true
                     break
                 }
+                if (outcome == NoticeOutcome.ACCEPTED) consumed++ else skipped++
                 // 成功终态：游标已提交，清除重试计数。
                 // 清除失败只记限频日志：计数仅影响重试预算，绝不回退游标、不撤销分发。
                 clearAttemptAfterAdvance(eventFile.name)
@@ -252,8 +221,9 @@ object RedirectNoticeConsumer {
         if (consumed > 0 || skipped > 0) {
             Log.d(TAG, "Consumed $consumed, skipped $skipped, cursor='$cursor'")
         }
+        EventArchive.cleanupConsumed()
         // 有界保留：清理本轮已确认消费的源事件与过期毒丸证据。
-        // 执行前提是线程亲缘性——pollOnce 只在 EventConsumerScheduler 的
+        // 执行前提是线程亲缘性——消费只在 EventConsumerScheduler 的
         // HandlerThread 上执行，bind/loadCursor 不触发清理；@Volatile 仅保证可见性。
         maybePruneQueue()
         return consumed
@@ -353,8 +323,9 @@ object RedirectNoticeConsumer {
             Log.e(TAG, "Failed to quarantine notice ${event.name}, keeping cursor")
             return false
         }
-        DataBus.clearEventAttempt(DataBusProtocol.EVENT_REDIRECT_NOTICE, event.name)
-        return advanceCursor(event)
+        if (!advanceCursor(event)) return false
+        clearAttemptAfterAdvance(event.name)
+        return true
     }
 
     private fun advanceCursor(event: DataBusProtocol.EventFile): Boolean {
@@ -387,6 +358,25 @@ object RedirectNoticeConsumer {
             if (now - lastAt < INTERVAL_MS) return
             lastAt = now
             Log.w(TAG, message)
+        }
+    }
+}
+
+/** 正常提示和明确的业务跳过都要保存审计证据。失败则由消费重试与隔离策略处理。 */
+internal enum class NoticeOutcome {
+    ACCEPTED, EXPIRED, DENIED, EMPTY_PATH, ACCESSIBLE, PACKAGE_GONE;
+
+    fun commit(archive: (NoticeOutcome) -> Boolean, advance: () -> Boolean): Boolean =
+        archive(this) && advance()
+
+    companion object {
+        // BridgeActivity 仅在 onCreate 分发，因此任务前置或转交已有实例不能视为新请求成功。
+        private const val START_SUCCESS = 0
+
+        fun fromStartResult(code: Int?): NoticeOutcome = when (code) {
+            null -> PACKAGE_GONE
+            START_SUCCESS -> ACCEPTED
+            else -> error("ActivityManager rejected notice start: result=$code")
         }
     }
 }

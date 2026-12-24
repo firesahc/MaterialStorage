@@ -2,6 +2,7 @@ package me.gm.cleaner.runtime.server.orchestrator
 
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import me.gm.cleaner.runtime.server.CleanerServer
 import me.gm.cleaner.runtime.server.consumer.FileSystemEventConsumer
@@ -22,68 +23,99 @@ class EventConsumerScheduler(
 ) {
     private companion object {
         private const val TAG = "EventConsumerScheduler"
-        private const val CONSUMER_POLL_INTERVAL_MS = 2_000L
     }
 
     var onHeartbeat: (() -> Unit)? = null
 
-    @Volatile
-    private var running = false
+    // 与 cleaner_server 同生命周期，只创建一个 HandlerThread，不在重连时重建。
+    private var loop: ConsumerPollLoop? = null
 
-    private var workerThread: HandlerThread? = null
-
-    private var workerHandler: Handler? = null
-
-    fun prepare() {
-        RedirectNoticeConsumer.bind(server)
-        FileSystemEventConsumer.loadCursor()
-        RedirectNoticeConsumer.loadCursor()
+    @Synchronized
+    fun start() {
+        if (loop != null) return
+        val thread = HandlerThread("CleanerEventConsumer").apply { start() }
+        val handler = Handler(thread.looper)
+        loop = ConsumerPollLoop(
+            post = { delay, task -> handler.postDelayed({ task() }, delay) },
+            now = SystemClock::elapsedRealtime,
+            prepare = {
+                RedirectNoticeConsumer.bind(server)
+                FileSystemEventConsumer.loadCursor()
+                RedirectNoticeConsumer.loadCursor()
+            },
+            poll = { force ->
+                FileSystemEventConsumer.pollAndConsume(force)
+                RedirectNoticeConsumer.pollAndConsume(force)
+                QuerySessionLeaseConsumer.pollAndApply()
+            },
+            heartbeat = { onHeartbeat?.invoke() },
+            report = { stage, failure -> Log.e(TAG, "$stage failed", failure) },
+        ).also { it.start() }
+        Log.i(TAG, "started (interval=${ConsumerPollLoop.INTERVAL_MS}ms, background thread)")
     }
 
-    fun pollOnce() {
-        FileSystemEventConsumer.pollAndConsume()
-        RedirectNoticeConsumer.pollAndConsume()
-        QuerySessionLeaseConsumer.pollAndApply()
+    @Synchronized
+    fun requestRescan() {
+        // 启动之前的重连由首次强扫覆盖。
+        loop?.requestRescan()
     }
+}
+
+/** post 始终投递到同一个串行工作线程。立即补扫不创建定时链，也不额外驱动健康心跳。 */
+internal class ConsumerPollLoop(
+    private val post: (Long, () -> Unit) -> Unit,
+    private val now: () -> Long,
+    private val prepare: () -> Unit,
+    private val poll: (Boolean) -> Unit,
+    private val heartbeat: () -> Unit,
+    private val report: (String, Throwable) -> Unit,
+) {
+    companion object {
+        const val INTERVAL_MS = 2_000L
+        private const val RESCAN_MS = 30_000L
+    }
+
+    private var prepared = false
+    private var nextRescan = 0L
+    private var rescanPending = false
 
     fun start() {
-        if (running) return
-        running = true
-        val thread = HandlerThread("CleanerEventConsumer").apply { start() }
-        workerThread = thread
-        workerHandler = Handler(thread.looper)
-        Log.i(TAG, "started (interval=${CONSUMER_POLL_INTERVAL_MS}ms, background thread)")
-        scheduleNext()
+        requestRescan()
+        post(INTERVAL_MS, ::tick)
     }
 
-    fun stop() {
-        if (!running) return
-        running = false
-        workerThread?.quitSafely()
-        workerThread = null
-        workerHandler = null
-        Log.i(TAG, "stopped")
+    @Synchronized
+    fun requestRescan() {
+        if (rescanPending) return
+        rescanPending = true
+        post(0L) {
+            synchronized(this) { rescanPending = false }
+            runPoll(force = true)
+        }
     }
 
-    private fun scheduleNext() {
-        if (!running) return
-        val handler = workerHandler ?: return
-        handler.postDelayed({
-            if (!running) return@postDelayed
-            try {
-                pollOnce()
-            } catch (failure: Throwable) {
-                if (failure is VirtualMachineError || failure is ThreadDeath) throw failure
-                // 单次失败不终止轮询链：事件保留在游标之前，下轮自然重试。
-                Log.e(TAG, "poll cycle failed", failure)
-            }
-            try {
-                onHeartbeat?.invoke()
-            } catch (failure: Throwable) {
-                if (failure is VirtualMachineError || failure is ThreadDeath) throw failure
-                Log.e(TAG, "heartbeat callback failed", failure)
-            }
-            scheduleNext()
-        }, CONSUMER_POLL_INTERVAL_MS)
+    private fun tick() {
+        runPoll(force = now() >= nextRescan)
+        guard("heartbeat", heartbeat)
+        post(INTERVAL_MS, ::tick)
+    }
+
+    private fun runPoll(force: Boolean) = guard("poll cycle") {
+        if (!prepared) {
+            prepare()
+            prepared = true
+        }
+        poll(force)
+        // signal 只作为优化，提交后通知失败或时间戳未变化也有机会被发现。
+        if (force) nextRescan = now() + RESCAN_MS
+    }
+
+    private inline fun guard(stage: String, operation: () -> Unit) {
+        try {
+            operation()
+        } catch (failure: Throwable) {
+            if (failure is VirtualMachineError || failure is ThreadDeath) throw failure
+            report(stage, failure)
+        }
     }
 }

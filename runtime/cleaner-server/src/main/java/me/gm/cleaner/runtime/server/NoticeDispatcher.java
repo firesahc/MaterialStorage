@@ -3,6 +3,7 @@ package me.gm.cleaner.runtime.server;
 import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.RemoteException;
 
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -23,7 +24,7 @@ public class NoticeDispatcher {
         mServer = server;
     }
 
-    private void broadcastIntentDelayed(final Consumer<Intent> callback, long delayMillis) {
+    private Intent buildIntent(final Consumer<Intent> callback) {
         final var extra = new Bundle(1);
         extra.putBinder(ServerConstants.EXTRA_BINDER, mServer.cleanerService);
         @SuppressLint("WrongConstant") final var intent = new Intent()
@@ -33,6 +34,11 @@ public class NoticeDispatcher {
                 .putExtra(Intent.EXTRA_RESTRICTIONS_BUNDLE, extra);
         callback.accept(intent);
         Objects.requireNonNull(intent.getAction());
+        return intent;
+    }
+
+    private void broadcastIntentDelayed(final Consumer<Intent> callback, long delayMillis) {
+        final var intent = buildIntent(callback);
         mServer.handler.postDelayed(() -> SystemService.startActivityNoThrow(intent, null, 0),
                 delayMillis);
     }
@@ -45,32 +51,36 @@ public class NoticeDispatcher {
         broadcastIntentDelayed(callback, 0);
     }
 
-    public void showRedirectNotice(String packageName, String originalPath,
-                                   String mountedPath, String type) {
-        final var finalPath = originalPath;
-        broadcastIntent(intent -> {
+    // 只有 DataBus 提示走同步受理确认。包已不存在时，接收端无法显示提示，返回 null 表示策略跳过。
+    private Integer dispatchNotice(String packageName, Consumer<Intent> callback) throws RemoteException {
+        final var info = SystemService.getPackageInfo(packageName, 0, 0);
+        if (info == null) return null;
+        final var intent = buildIntent(callback);
+        intent.putExtra(Intent.EXTRA_PACKAGE_NAME, info);
+        return SystemService.startActivityWithResult(intent, null, 0);
+    }
+
+    public Integer showRedirectNotice(String packageName, String originalPath,
+                                      String mountedPath, String type) throws RemoteException {
+        return dispatchNotice(packageName, intent -> {
             intent.setAction(ServerConstants.ACTION_REDIRECTED_TO_INTERNAL);
-            intent.putExtra(Intent.EXTRA_PACKAGE_NAME,
-                    SystemService.getPackageInfoNoThrow(packageName, 0, 0));
             intent.putExtra(Intent.EXTRA_TEXT, mountedPath);
             intent.setType("INSERT".equals(type) ? "2" : "0");
             intent.putExtra(Intent.EXTRA_STREAM,
-                    RuntimeFileUtils.INSTANCE.getPathAsUser(finalPath, 0));
+                    RuntimeFileUtils.INSTANCE.getPathAsUser(originalPath, 0));
         });
     }
 
-    public void showMediaNotFoundNotice(String packageName, String path, boolean aggressive) {
-        final var finalPath = path;
-        broadcastIntent(intent -> {
+    public Integer showMediaNotFoundNotice(String packageName, String path,
+                                           boolean aggressive) throws RemoteException {
+        return dispatchNotice(packageName, intent -> {
             intent.setAction(ServerConstants.ACTION_MEDIA_NOT_FOUND);
-            intent.putExtra(Intent.EXTRA_PACKAGE_NAME,
-                    SystemService.getPackageInfoNoThrow(packageName, 0, 0));
-            intent.putExtra(Intent.EXTRA_TEXT, finalPath);
+            intent.putExtra(Intent.EXTRA_TEXT, path);
             if (aggressive) {
                 intent.setType(Intent.EXTRA_SUBJECT);
             }
             intent.putExtra(Intent.EXTRA_STREAM,
-                    RuntimeFileUtils.INSTANCE.getPathAsUser(finalPath, 0));
+                    RuntimeFileUtils.INSTANCE.getPathAsUser(path, 0));
         });
     }
 }

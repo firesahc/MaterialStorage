@@ -118,18 +118,10 @@ class FileSystemObserver(private val server: CleanerServer) : BaseObserver() {
     }
 
     fun onEvent(timeMillis: Long, packageName: String, path: String, flags: Int) {
-        if (VfsRuntimePolicy.currentPolicy().behavior.recordSharedStorage) {
-            if (RuntimeFileUtils.childOf(RuntimeFileUtils.externalStorageDirParent, path)) {
-                onVerifiedEvent(timeMillis, packageName, path, flags)
-            } else {
-                runCatching {
-                    val canonicalPath = File(path).canonicalPath
-                    if (RuntimeFileUtils.childOf(RuntimeFileUtils.externalStorageDirParent, canonicalPath)
-                    ) {
-                        onVerifiedEvent(timeMillis, packageName, canonicalPath, flags)
-                    }
-                }
-            }
+        if (!VfsRuntimePolicy.currentPolicy().behavior.recordSharedStorage) return
+        val parent = RuntimeFileUtils.externalStorageDirParent
+        dispatchSharedEvent(path, { RuntimeFileUtils.childOf(parent, it) }) { verified ->
+            onVerifiedEvent(timeMillis, packageName, verified, flags)
         }
     }
 
@@ -208,3 +200,16 @@ class FileSystemObserver(private val server: CleanerServer) : BaseObserver() {
     }
 }
 
+/** 明确不在共享存储内才过滤。路径解析或记录失败必须交给消费者决定重试或隔离。 */
+internal inline fun dispatchSharedEvent(
+    path: String,
+    isShared: (String) -> Boolean,
+    record: (String) -> Unit,
+) {
+    if (isShared(path)) {
+        record(path)
+        return
+    }
+    val canonical = File(path).canonicalPath
+    if (isShared(canonical)) record(canonical)
+}
