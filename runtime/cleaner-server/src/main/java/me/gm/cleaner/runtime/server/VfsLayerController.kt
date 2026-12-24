@@ -3,7 +3,8 @@ package me.gm.cleaner.runtime.server
 import android.app.ActivityManager.RunningAppProcessInfo
 import android.os.storage.VolumeInfo
 import api.SystemService
-import hidden.HiddenApiBridge.UserHandle_isIsolated
+import me.gm.cleaner.runtime.server.process.ProcessKey
+import me.gm.cleaner.runtime.server.process.ProcessSample
 import me.gm.cleaner.core.common.RuntimeFileUtils
 import me.gm.cleaner.core.common.RuntimeFileUtils.toUserId
 import me.gm.cleaner.model.PackageStatus
@@ -93,12 +94,12 @@ class VfsLayerController {
     fun getPackageStatus(packageName: String, flags: Int): PackageStatus {
         val observer = ObserverManager.getObserver(BaseProcessObserver::class.java)
             ?: return PackageStatus()
-        val processes = selectProcesses(flags, observer.getStartUpAwarePids(packageName))
         val status = PackageStatus()
         val pids = mutableListOf<Int>()
         val pidFlags = mutableListOf<Int>()
         val userIds = mutableListOf<Int>()
         val startUpAwarePids = observer.getStartUpAwarePids(packageName)
+        val processes = selectProcesses(flags, startUpAwarePids)
         val mountFailedPids = observer.getMountFailedPids()
         val mkdir = observer.getMountedPackages().contains(packageName)
         // 只有已配置重定向的包才走 uid 权威判定，非重定向包保持 pkgList 语义，
@@ -108,14 +109,16 @@ class VfsLayerController {
 
         processes
             .asSequence()
-            .filter { !UserHandle_isIsolated(RuntimeFileUtils.read_uid(it.pid)) }
             .sortedBy { it.pid }
             .forEach { procInfo ->
                 if (!isProcessOfPackage(procInfo, packageName, uidMappingReady)) return@forEach
+                val sample = ProcessSample.read(procInfo.pid, procInfo.uid)
+                    .forQuery(startUpAwarePids.takeIf { flags == PackageStatus.GET_FROM_RECORDS })
+                    ?: return@forEach
                 val userId = procInfo.uid.toUserId()
                 pids.add(procInfo.pid)
                 pidFlags.add(buildPidFlag(
-                    procInfo.pid,
+                    sample,
                     packageName,
                     userId,
                     startUpAwarePids,
@@ -177,9 +180,11 @@ class VfsLayerController {
 
         processes
             .asSequence()
-            .filter { !UserHandle_isIsolated(RuntimeFileUtils.read_uid(it.pid)) }
             .sortedBy { it.pid }
             .forEach { procInfo ->
+                val sample = ProcessSample.read(procInfo.pid, procInfo.uid)
+                    .forQuery(startUpAwarePids.takeIf { flags == PackageStatus.GET_FROM_RECORDS })
+                    ?: return@forEach
                 val packageName =
                     resolveSrPackageName(procInfo, srPackages, uidMappingReady)
                 if (packageName == null) {
@@ -188,7 +193,7 @@ class VfsLayerController {
                 }
                 val userId = procInfo.uid.toUserId()
                 val flag = buildPidFlag(
-                    procInfo.pid,
+                    sample,
                     packageName,
                     userId,
                     startUpAwarePids,
@@ -325,37 +330,42 @@ class VfsLayerController {
         return PackageInfoMapper.getSrPackageName(procInfo.uid, procInfo.processName) == packageName
     }
 
-    private fun selectProcesses(flags: Int, startUpAwarePids: Set<Int>): List<RunningAppProcessInfo> {
+    private fun selectProcesses(flags: Int, startUpAwarePids: Set<ProcessKey>): List<RunningAppProcessInfo> {
         val processes = SystemService.getRunningAppProcessesNoThrow()
         return when (flags) {
             PackageStatus.GET_FROM_ALL_PROCESS -> processes
-            PackageStatus.GET_FROM_RECORDS -> processes.filter { startUpAwarePids.contains(it.pid) }
+            PackageStatus.GET_FROM_RECORDS -> {
+                val recorded = startUpAwarePids.mapTo(hashSetOf()) { it.pid }
+                processes.filter { it.pid in recorded }
+            }
             else -> emptyList()
         }
     }
 
     private fun buildPidFlag(
-        pid: Int,
+        sample: ProcessSample,
         packageName: String,
         userId: Int,
-        startUpAwarePids: Set<Int>,
-        mountFailedPids: Set<Int>,
+        startUpAwarePids: Set<ProcessKey>,
+        mountFailedPids: Set<ProcessKey>,
         mkdir: Boolean,
     ): Int {
+        val key = (sample as? ProcessSample.Live)?.key ?: return PackageStatus.PID_FLAG_UNKNOWN
+        val pid = key.pid
         val targets = VfsRuntimePolicy.getMountTargets(packageName, userId)
         var pidFlag = if (targets.isEmpty()) {
             // 该 (package,user) 无挂载目标：已观测但不在管理范围，不进 managed 分母。
             PackageStatus.PID_FLAG_UNMANAGED
         } else {
-            PidMountClassifier.classify(
-                targets.size,
-                RuntimeFileUtils.check_mounts(pid, targets.toTypedArray()),
-            )
+            val mounts = RuntimeFileUtils.check_mounts(pid, targets.toTypedArray())
+            // /proc 读取期间若 PID 被复用，不能把新进程的挂载点归给原进程。
+            if (!sample.stillCurrent(ProcessSample.read(pid, key.uid))) return PackageStatus.PID_FLAG_UNKNOWN
+            PidMountClassifier.classify(targets.size, mounts)
         }
-        if (startUpAwarePids.contains(pid)) {
+        if (startUpAwarePids.contains(key)) {
             pidFlag = pidFlag or PackageStatus.PID_FLAG_STARTUP_AWARE
         }
-        if (mountFailedPids.contains(pid)) {
+        if (mountFailedPids.contains(key)) {
             pidFlag = pidFlag or PackageStatus.PID_FLAG_MOUNT_FAILED
         }
         if (!mkdir) {

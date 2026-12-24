@@ -63,11 +63,11 @@ abstract class BaseProcessObserver : BaseObserver() {
 
     fun isFuseBpfEnabled(): Boolean = mounter.isFuseBpfEnabled
 
-    fun getStartUpAwarePids(packageName: String): Set<Int> = mounter.getRecordedPids(packageName)
+    internal fun getStartUpAwarePids(packageName: String): Set<ProcessKey> = mounter.getRecordedPids(packageName)
 
-    fun getAllStartUpAwarePids(): Set<Int> = mounter.getAllRecordedPids()
+    internal fun getAllStartUpAwarePids(): Set<ProcessKey> = mounter.getAllRecordedPids()
 
-    fun getMountFailedPids(): Set<Int> = mounter.getMountFailedPids()
+    internal fun getMountFailedPids(): Set<ProcessKey> = mounter.getMountFailedPids()
 
     fun getMountedPackages(): Set<String> = mounter.getMountedPackages()
 
