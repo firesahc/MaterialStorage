@@ -42,7 +42,7 @@ class AppListLoader(
                 return@withContext AppListLoadResult(fallback, isFullList = false)
             }
             if (installedPackages.isNotEmpty()) {
-                AppLabelCache.updatePackageLabelCacheInBulk(installedPackages, true)
+                AppLabelCache.updatePackageLabelCacheInBulk(installedPackages, removeUninstalled = true)
             } else if (BuildConfig.DEBUG) {
                 Log.w("CleanerTest", "AppListLoader.load: server returned empty installed list, keep previous label cache")
             }
@@ -143,7 +143,8 @@ class AppListLoader(
         }
         if (BuildConfig.DEBUG) Log.i("CleanerTest", "AppListLoader.loadLocalFallback: packages=${installedPackages.size}")
         if (installedPackages.isNotEmpty()) {
-            AppLabelCache.updatePackageLabelCacheInBulk(installedPackages, true)
+            // 本地查询受应用可见性限制，未返回的包仍可能已安装。
+            AppLabelCache.updatePackageLabelCacheInBulk(installedPackages, removeUninstalled = false)
         } else if (BuildConfig.DEBUG) {
             Log.w("CleanerTest", "AppListLoader.loadLocalFallback: keep previous label cache on empty/failed PM result")
         }
