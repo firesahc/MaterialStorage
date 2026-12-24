@@ -140,7 +140,7 @@ public class MediaDatabaseAdapter {
         }
         for (final var method : mMediaProviderClass.getDeclaredMethods()) {
             if (method.getName().equals("insertFile")) {
-                XposedBridge.hookMethod(method, new InsertHooker(mHook, mClassLoader));
+                XposedBridge.hookMethod(method, new InsertHooker(mHook, mClassLoader, mService, method));
             }
         }
     }

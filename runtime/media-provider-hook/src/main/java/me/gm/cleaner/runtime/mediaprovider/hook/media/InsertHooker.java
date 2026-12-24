@@ -6,6 +6,7 @@ import me.gm.cleaner.runtime.mediaprovider.hook.policy.NativeHookStatus;
 
 import android.content.ContentValues;
 import android.net.Uri;
+import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -17,6 +18,7 @@ import android.util.Log;
 import androidx.annotation.RequiresApi;
 
 import java.io.File;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.regex.Pattern;
 
@@ -31,13 +33,8 @@ import me.gm.cleaner.core.storage.redirect.databus.DataBusProtocol;
 /**
  * MediaProvider insertFile Hook。
  *
- * <p>继承 {@link AbstractGuardedHook} 获得统一防护：任何 handler 异常不外抛、
- * 参数回滚、每方法熔断 —— 与 FuseJavaGate 同进程统一异常策略。
- * 本 Hook 对 args 槽位的修改只发生在 {@link MediaStore.MediaColumns#DATA}
- * 重定向一步且位于方法末尾，异常路径上由 {@link AbstractGuardedHook} 的
- * 槽位快照兜底即可，无需额外 guardedArgIndexes（传空数组）；
- * {@link #ensureUniqueFileColumns} 内部以「先算后写」隔离 ContentValues 写入，
- * 中途异常时宿主拿到未污染的 values。
+ * <p>在副本中补全未指定的路径，拒绝时不改写宿主参数。
+ * 允许时才提交原有列变换与重定向，内部处理异常由 AbstractGuardedHook 隔离。
  */
 @RequiresApi(api = Build.VERSION_CODES.Q)
 public class InsertHooker extends AbstractGuardedHook {
@@ -81,11 +78,17 @@ public class InsertHooker extends AbstractGuardedHook {
 
     private final MediaProviderHook mHook;
     private final ClassLoader mClassLoader;
+    private final MediaProviderHooksService mService;
 
-    public InsertHooker(MediaProviderHook hook, ClassLoader classLoader) {
+    private final boolean mCanReject;
+
+    InsertHooker(MediaProviderHook hook, ClassLoader classLoader,
+                 MediaProviderHooksService service, Method method) {
         super("InsertHooker", "insertFile", new int[0]);
         mHook = hook;
         mClassLoader = classLoader;
+        mService = service;
+        mCanReject = MediaInsertPolicy.supports(method);
     }
 
     private final static Pattern KNOWN_APP_DIR_PATHS = Pattern.compile(
@@ -105,81 +108,54 @@ public class InsertHooker extends AbstractGuardedHook {
             Log.d("MC_REDIRECT", "[InsertHooker] Skipping - on FUSE thread");
             return;
         }
-        /** ARGUMENTS */
-        int match;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            match = (int) param.args[2];
-        } else {
-            match = (int) param.args[1];
-        }
-        Uri uri;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            uri = (Uri) param.args[3];
-        } else {
-            uri = (Uri) param.args[2];
-        }
-        Bundle extras;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            extras = (Bundle) param.args[4];
-        } else {
-            extras = Bundle.EMPTY;
-        }
-        ContentValues values;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            values = (ContentValues) param.args[5];
-        } else {
-            values = (ContentValues) param.args[3];
-        }
-        int mediaType;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            mediaType = (int) param.args[6];
-        } else {
-            mediaType = (int) param.args[4];
-        }
-
-        /** PARSE */
-        final var mimeType = values.getAsString(MediaStore.MediaColumns.MIME_TYPE);
-        final var wasPathEmpty = wasPathEmpty(values);
-        if (wasPathEmpty) {
-            // Generate path when undefined
-            ensureUniqueFileColumns(param.thisObject, match, uri, values, mimeType);
-        }
-        final var data = values.getAsString(MediaStore.MediaColumns.DATA);
-        if (wasPathEmpty) {
-            // Restore to allow mkdir
-            values.remove(MediaStore.MediaColumns.DATA);
-        }
-
-        /** REDIRECT */
-        final var callingPkg = mHook.getCallingPackage(param.thisObject);
-        final var originalData = data;
-
-        final var localMountedPath = HookPolicyCache.INSTANCE.getMountedPath(callingPkg, data);
-        if (localMountedPath != null && !data.equals(localMountedPath) &&
-                TextUtils.isEmpty(extractPathOwnerPackageName(localMountedPath))) {
-            values.put(MediaStore.MediaColumns.DATA, localMountedPath);
-            Log.i("MC_REDIRECT", "[InsertHooker] PATH REDIRECTED (local cache): " + originalData + " -> " + localMountedPath);
-            emitRedirectNotice(callingPkg, data, localMountedPath, "INSERT");
+        final boolean modern = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
+        // 保留旧重定向对 mediaType 和 extras 的参数约束，未知布局不改写。
+        final int mediaTypeIndex = modern ? 6 : 4;
+        if (param.args.length <= mediaTypeIndex || !(param.args[mediaTypeIndex] instanceof Integer)
+                || (modern && param.args[4] != null && !(param.args[4] instanceof Bundle))) {
             return;
         }
+        final int match = (int) param.args[modern ? 2 : 1];
+        final Uri uri = (Uri) param.args[modern ? 3 : 2];
+        final ContentValues values = (ContentValues) param.args[modern ? 5 : 3];
+        final boolean predicted = TextUtils.isEmpty(values.getAsString(MediaStore.MediaColumns.DATA));
+        final ContentValues working = predicted
+                ? ensureUniqueFileColumns(param.thisObject, match, uri, values,
+                        values.getAsString(MediaStore.MediaColumns.MIME_TYPE))
+                : values;
+        final String data = working.getAsString(MediaStore.MediaColumns.DATA);
+        final int uid = Binder.getCallingUid();
+        final String caller = modern && mCanReject
+                ? mHook.externalCallingPackage(param.thisObject, uid) : null;
+        if (caller != null) {
+            final String target = MediaInsertPolicy.target(data, predicted,
+                    values.getAsString(MediaStore.MediaColumns.RELATIVE_PATH),
+                    match == IMAGES_MEDIA || match == VIDEO_MEDIA || match == AUDIO_MEDIA);
+            if (target != null && mService.isReadOnlyForPackage(caller, target)) {
+                Log.i("MC_REDIRECT", "[InsertHooker] denied before insert uid=" + uid);
+                param.setResult(null);
+                return;
+            }
+        }
+
+        final String callingPkg = caller != null ? caller : mHook.getCallingPackage(param.thisObject);
+        final String localMountedPath = HookPolicyCache.INSTANCE.getMountedPath(callingPkg, data);
+        final boolean redirect = localMountedPath != null && !data.equals(localMountedPath) &&
+                TextUtils.isEmpty(extractPathOwnerPackageName(localMountedPath));
+        if (predicted) {
+            // 交由宿主创建目录并最终确定唯一文件名。
+            working.remove(MediaStore.MediaColumns.DATA);
+            applyColumns(values, working);
+        }
+        if (redirect) {
+            values.put(MediaStore.MediaColumns.DATA, localMountedPath);
+            Log.i("MC_REDIRECT", "[InsertHooker] PATH REDIRECTED (local cache): " + data + " -> " + localMountedPath);
+            emitRedirectNotice(callingPkg, data, localMountedPath, "INSERT");
+        }
     }
 
-    private boolean wasPathEmpty(ContentValues values) {
-        return !values.containsKey(MediaStore.MediaColumns.DATA)
-                || values.getAsString(MediaStore.MediaColumns.DATA).isEmpty();
-    }
-
-    /**
-     * 补全缺失的文件列并计算唯一 DATA 路径。
-     *
-     * <p><b>先算后写：</b>全部计算与写入作用于 {@code working} 副本，
-     * 全部成功后才在方法末尾一次性回写 {@code values}；
-     * 中途任何异常时 {@code values} 保持进入时原状，
-     * 由 AbstractGuardedHook 兜底 return 后宿主拿到未污染的 values。
-     */
-    private void ensureUniqueFileColumns(Object mp, int match, Uri uri,
-                                         ContentValues values, String mimeType) {
-        // 先算后写：working 是 values 的副本，所有中间计算只作用于它。
+    private ContentValues ensureUniqueFileColumns(Object mp, int match, Uri uri,
+                                                  ContentValues values, String mimeType) {
         final ContentValues working = new ContentValues(values);
         var defaultPrimary = Environment.DIRECTORY_DOWNLOADS;
         String defaultSecondary = null;
@@ -274,8 +250,10 @@ public class InsertHooker extends AbstractGuardedHook {
             working.put(MediaStore.MediaColumns.DATA, res.getAbsolutePath());
         }
 
-        // 全部计算成功，一次性回写：values 最终状态与旧成功路径一致
-        // （逐键覆盖 + 移除 working 中被删除的键）。
+        return working;
+    }
+
+    private static void applyColumns(ContentValues values, ContentValues working) {
         values.putAll(working);
         for (final String key : new ArrayList<>(values.keySet())) {
             if (!working.containsKey(key)) {
