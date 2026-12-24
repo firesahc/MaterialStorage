@@ -43,6 +43,8 @@ public class MediaDatabaseAdapter {
 
         initScanHook();
         initInsertHook();
+        // 即使设备直接返回底层 FD，也需要在打开前检查。
+        MediaOpenHook.install(mMediaProviderClass, mHook, mService);
     }
 
     /**

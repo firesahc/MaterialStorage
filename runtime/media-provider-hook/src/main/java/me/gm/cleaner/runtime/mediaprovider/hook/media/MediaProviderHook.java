@@ -4,6 +4,8 @@ import me.gm.cleaner.runtime.mediaprovider.hook.fuse.FuseJavaGate;
 import me.gm.cleaner.runtime.mediaprovider.hook.policy.HookPolicyCache;
 import me.gm.cleaner.runtime.mediaprovider.hook.policy.HookSystemProperties;
 
+import android.os.Binder;
+import android.os.Process;
 import android.util.Log;
 
 import de.robv.android.xposed.XposedHelpers;
@@ -82,5 +84,22 @@ public class MediaProviderHook {
     String getCallingPackage(final Object mp) {
         final var threadLocal = (ThreadLocal<?>) XposedHelpers.getObjectField(mp, "mCallingIdentity");
         return (String) XposedHelpers.callMethod(threadLocal.get(), "getPackageName");
+    }
+
+    /** 只接受与本次外部 Binder 请求一致、由 MediaProvider 校验的调用包。 */
+    String externalCallingPackage(Object mp, int uid) {
+        if (uid != Binder.getCallingUid() || uid == Process.myUid()
+                || !Process.isApplicationUid(uid)) return null;
+        final var local = (ThreadLocal<?>) XposedHelpers.getObjectField(mp, "mCallingIdentity");
+        final Object identity = local.get();
+        if (identity == null) return null;
+        try {
+            if (XposedHelpers.getIntField(identity, "uid") != uid) return null;
+        } catch (NoSuchFieldError | IllegalAccessError | IllegalArgumentException unsupported) {
+            // OEM 调用身份缺少 uid 时，仍允许原有按包名重定向。
+            return null;
+        }
+        final String pkg = (String) XposedHelpers.callMethod(identity, "getPackageName");
+        return pkg == null || pkg.isEmpty() ? null : pkg;
     }
 }

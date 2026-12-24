@@ -41,6 +41,20 @@ public abstract class AbstractGuardedHook extends XC_MethodHook {
         void handle(XC_MethodHook.MethodHookParam param) throws Throwable;
     }
 
+    /** 仅在宿主检查成功后追加判定。复用同一防护入口，无参数写入，不覆盖原始异常。 */
+    public static XC_MethodHook afterSuccess(String tag, String method, Handler handler) {
+        final var guard = new AbstractGuardedHook(tag, method, new int[0]) {
+            @Override protected void handleBefore(MethodHookParam param) throws Throwable {
+                handler.handle(param);
+            }
+        };
+        return new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                if (!param.hasThrowable()) guard.beforeHookedMethod(param);
+            }
+        };
+    }
+
     /** 快照与日志统一使用的项目 tag。 */
     private static final String LOG_TAG = "MC_REDIRECT";
 
