@@ -25,14 +25,15 @@ jint JNI_OnLoad_Extra(JNIEnv *env, jclass clazz) {
                         "(Ljava/lang/String;IZ)V"),                        (void *) FileUtils::switch_owner},
 //            {a, AY_OBFUSCATE(
 //                        "(I)Ljava/lang/String;"),                        (void *) ProcInfo::read_cmdline},
+            {b, AY_OBFUSCATE("(IZ)[J"), (void *) Mount::process_identity},
             {b, AY_OBFUSCATE( // "(I)I"
                         "(I)I"),                                           (void *) ProcInfo::read_uid},
             {a, AY_OBFUSCATE( // "(I[Ljava/lang/String;)[I"
                         "(I[Ljava/lang/String;)[I"),                       (void *) ProcInfo::check_mounts},
             {a, AY_OBFUSCATE( // "(IIZZ[Ljava/lang/String;[Ljava/lang/String;)Z"
                         "(IIZZ[Ljava/lang/String;[Ljava/lang/String;)Z"), (void *) Mount::bind_mount},
-            {c, AY_OBFUSCATE( // "(IIZZ[Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/String;"
-                        "(IIZZ[Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/String;"), (void *) Mount::bind_mount_status},
+            {c, AY_OBFUSCATE( // "(IIJZZ[Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/String;"
+                        "(IIJZZ[Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/String;"), (void *) Mount::bind_mount_status},
     };
     return env->RegisterNatives(clazz, methods, NELEM(methods));
 }

@@ -543,16 +543,16 @@ static bool read_process_uid(pid_t pid, uid_t *uid) {
         return false;
     }
     status[length] = '\0';
-    const char *line = strstr(status, "Uid:\t");
+    const char *line = strstr(status, "\nUid:\t");
     if (line == nullptr) {
         errno = EINVAL;
         return false;
     }
-    line += strlen("Uid:\t");
+    line += strlen("\nUid:\t");
     char *end = nullptr;
     errno = 0;
     const unsigned long value = strtoul(line, &end, 10);
-    if (errno != 0 || end == line || value > UINT_MAX) {
+    if (errno != 0 || end == line || value > INT_MAX || (*end != '\t' && *end != ' ')) {
         errno = EINVAL;
         return false;
     }
@@ -562,10 +562,7 @@ static bool read_process_uid(pid_t pid, uid_t *uid) {
 
 /// 双读收敛的目标身份采集：前后 starttime 一致且 UID 匹配才采信，
 /// 防止读取间隙目标死亡且 PID 被系统复用导致张冠李戴。
-static bool read_target_identity(
-        pid_t pid,
-        uid_t expected_uid,
-        unsigned long long *start_time) {
+bool Mount::sample_identity(int pid, unsigned int *uid, unsigned long long *start_time) {
     unsigned long long before = 0;
     unsigned long long after = 0;
     uid_t observed_uid = 0;
@@ -574,12 +571,49 @@ static bool read_target_identity(
         !read_process_start_time(pid, &after)) {
         return false;
     }
-    if (before != after || observed_uid != expected_uid) {
+    if (before != after) {
         errno = ESTALE;
         return false;
     }
+    *uid = observed_uid;
     *start_time = after;
     return true;
+}
+
+static bool read_target_identity(pid_t pid, uid_t expected_uid, unsigned long long *start_time) {
+    uid_t observed = 0;
+    if (!Mount::sample_identity(pid, &observed, start_time)) return false;
+    if (observed == expected_uid) return true;
+    errno = ESTALE;
+    return false;
+}
+
+// 返回 [实际 UID, starttime]。负值区分已退出、采样变化和不可读，不能当成普通 UID。
+jlongArray Mount::process_identity(JNIEnv *env, jclass, jint pid, jboolean await_app) {
+    uid_t uid = 0;
+    unsigned long long start = 0;
+    bool valid = sample_identity(pid, &uid, &start);
+    // 冷启动日志可能早于 zygote 完成身份切换。只在原进程仍存活时继续。
+    if (valid && await_app && uid == 0) {
+        const auto original = start;
+        int error = 0;
+        valid = wait_zygote(pid, &error) == ZygoteWaitResult::OK;
+        if (!valid) errno = error;
+        else if ((valid = sample_identity(pid, &uid, &start)) && start != original) {
+            valid = false;
+            errno = ESTALE;
+        }
+    }
+    jlong values[2] = {static_cast<jlong>(uid), static_cast<jlong>(start)};
+    if (!valid) {
+        const int error = errno;
+        values[0] = error == ESTALE ? -3 :
+                classify_target_path_error(pid, error) == ZygoteWaitResult::GONE ? -2 : -1;
+        values[1] = error;
+    }
+    auto result = env->NewLongArray(2);
+    if (result) env->SetLongArrayRegion(result, 0, 2, values);
+    return result;
 }
 
 // 在复核前取得 pidfd，避免复核和发信号之间 PID 被复用。
@@ -684,7 +718,7 @@ namespace Mount {
     static MountStatus bind_mount_internal(JNIEnv *env, jint pid, jint uid,
                                            jboolean unmountDataRestriction,
                                            jboolean fuseBypass, jobjectArray jsources,
-                                           jobjectArray jtargets) {
+                                           jobjectArray jtargets, jlong expectedStart = 0) {
         /// @see /system/vold/Utils.cpp IsSdcardfsUsed()
         const bool useSdcardFs = !storage_platform::is_fuse_available();
         const uid_t user_id = uid / AID_USER_OFFSET;
@@ -717,6 +751,10 @@ namespace Mount {
                     classify_target_identity_failure(pid, errno);
             return make_mount_status(-1, failure.stage, failure.error, -1, nullptr,
                                      nullptr, MountPhase::PREPARE);
+        }
+        if (expectedStart > 0 && static_cast<unsigned long long>(expectedStart) != target_start_time) {
+            return make_mount_status(-1, "target_identity", ESTALE, -1, nullptr, nullptr,
+                                     MountPhase::PREPARE);
         }
         int sv[2];
         if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
@@ -962,11 +1000,11 @@ namespace Mount {
                                    jsources, jtargets).ok == 0;
     }
 
-    jstring bind_mount_status(JNIEnv *env, jclass clazz, jint pid, jint uid,
+    jstring bind_mount_status(JNIEnv *env, jclass clazz, jint pid, jint uid, jlong expectedStart,
                               jboolean unmountDataRestriction,
                               jboolean fuseBypass, jobjectArray jsources, jobjectArray jtargets) {
         const auto status = bind_mount_internal(env, pid, uid, unmountDataRestriction, fuseBypass,
-                                                jsources, jtargets);
+                                                jsources, jtargets, expectedStart);
         const auto json = mount_status_to_json(status, pid, uid);
         return env->NewStringUTF(json.c_str());
     }

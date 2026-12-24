@@ -112,6 +112,11 @@ int main() {
     }
     unsigned long long start = 0;
     assert(read_target_identity(child, getuid(), &start));
+    unsigned int observedUid = 0;
+    unsigned long long observedStart = 0;
+    assert(Mount::sample_identity(child, &observedUid, &observedStart));
+    assert(observedUid == getuid() && observedStart == start && start > 0);
+    assert(!read_target_identity(child, getuid() + 1, &observedStart) && errno == ESTALE);
     MountStatus disposition{};
     terminate_target_if_same(child, getuid(), start + 1, disposition);
     assert(!strcmp(disposition.disposition, "identity_changed") && kill(child, 0) == 0);
@@ -121,6 +126,8 @@ int main() {
     assert(waitpid(child, &code, 0) == child && WIFSIGNALED(code) && WTERMSIG(code) == SIGKILL);
     terminate_target_if_same(child, getuid(), start, disposition);
     assert(!strcmp(disposition.disposition, "already_gone"));
+    assert(!Mount::sample_identity(child, &observedUid, &observedStart));
+    assert(classify_target_path_error(child, errno) == ZygoteWaitResult::GONE);
     for (int error : {ENOENT, ESRCH, EPERM, EACCES}) {
         const auto result = run_child([child, error](int fd) {
             fail_namespace_entry(fd, child, error);

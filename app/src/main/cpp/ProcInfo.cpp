@@ -8,6 +8,7 @@
 #include "linux_syscall_support.h"
 #include "obfs-string.h"
 #include "FileUtils.h"
+#include "Mount.h"
 
 using android::base::StringPrintf;
 
@@ -32,25 +33,9 @@ namespace ProcInfo {
     }
 
     jint read_uid(JNIEnv *env, jclass clazz, jint pid) {
-        int fd = sys_open(StringPrintf("/proc/%d/cgroup"_iobfs.c_str(), pid).c_str(), O_RDONLY, 0);
-        if (fd < 0) {
-            return -3;
-        }
-        FILE *fp = fdopen(fd, "r"_iobfs.c_str());
-        if (fp == nullptr) {
-            sys_close(fd);
-            return -2;
-        }
-
-        int cuid = -1, cpid;
-        char line[PATH_MAX];
-        while (fgets(line, PATH_MAX - 1, fp) != nullptr) {
-            if (sscanf(line, "%*[^/]/uid_%d/pid_%d"_iobfs.c_str(), &cuid, &cpid) == 2) {
-                break;
-            }
-        }
-        fclose(fp);
-        return cuid;
+        unsigned int uid;
+        unsigned long long start;
+        return Mount::sample_identity(pid, &uid, &start) ? static_cast<jint>(uid) : -1;
     }
 
     jintArray check_mounts(JNIEnv *env, jclass clazz, jint pid, jobjectArray jtargets) {

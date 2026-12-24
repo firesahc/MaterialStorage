@@ -251,6 +251,10 @@ object RuntimeFileUtils {
     private external fun b(pid: Int): Int
     fun read_uid(pid: Int): Int = b(pid)
 
+    // [uid, starttime] 或 [负状态, errno]，仅供服务端身份核验。
+    private external fun b(pid: Int, awaitApp: Boolean): LongArray
+    fun processIdentity(pid: Int, awaitApp: Boolean = false): LongArray = b(pid, awaitApp)
+
     private external fun a(pid: Int, targets: Array<String>): IntArray?
     fun check_mounts(pid: Int, targets: Array<String>): IntArray? = a(pid, targets)
 
@@ -260,7 +264,7 @@ object RuntimeFileUtils {
     ): Boolean
 
     private external fun c(
-        pid: Int, uid: Int, unmountDataRestriction: Boolean,
+        pid: Int, uid: Int, expectedStart: Long, unmountDataRestriction: Boolean,
         fuseBypass: Boolean, sources: Array<String>, targets: Array<String>
     ): String
 
@@ -271,9 +275,10 @@ object RuntimeFileUtils {
 
     fun bind_mount_result(
         pid: Int, uid: Int, unmountDataRestriction: Boolean,
-        fuseBypass: Boolean, sources: Array<String>, targets: Array<String>
+        fuseBypass: Boolean, sources: Array<String>, targets: Array<String>,
+        expectedStart: Long = 0L
     ): BindMountResult = try {
-        BindMountResult.fromJson(c(pid, uid, unmountDataRestriction, fuseBypass, sources, targets))
+        BindMountResult.fromJson(c(pid, uid, expectedStart, unmountDataRestriction, fuseBypass, sources, targets))
     } catch (e: Exception) {
         BindMountResult(
             success = false,
