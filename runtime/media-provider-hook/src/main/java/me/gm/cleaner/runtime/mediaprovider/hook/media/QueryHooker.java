@@ -98,6 +98,8 @@ public class QueryHooker extends AbstractGuardedHook {
         query.remove(INCLUDED_DEFAULT_DIRECTORIES);
         final var honoredArgs = new ArraySet<String>();
         ensureResolved(param.thisObject);
+        final Method builder = mGetQueryBuilder;
+        if (builder == null) return; // 仅跳过附加记录，宿主查询继续执行。
         final Consumer<String> honoredConsumer = new Consumer<String>() {
             @Override
             public void accept(String s) {
@@ -143,8 +145,7 @@ public class QueryHooker extends AbstractGuardedHook {
         final var dataProjection = new String[]{FileColumns.DATA};
         final var helper = invokeProviderMethod(
                 param.thisObject, mGetDatabaseForUri, "getDatabaseForUri", uri);
-        final var qb = invokeProviderMethod(
-                param.thisObject, mGetQueryBuilder, "getQueryBuilder",
+        final var qb = QueryBuilderCompat.invoke(builder, param.thisObject,
                 TYPE_QUERY, table, uri, query, honoredConsumer);
 
         if (targetSdkVersion < Build.VERSION_CODES.R) {
@@ -243,7 +244,10 @@ public class QueryHooker extends AbstractGuardedHook {
                         findMethod(providerClass, "isCallingPackageAllowedHidden", 0, false);
                 mMatchUri = findMethod(providerClass, "matchUri", 2, false);
                 mGetDatabaseForUri = findMethod(providerClass, "getDatabaseForUri", 1, false);
-                mGetQueryBuilder = findMethod(providerClass, "getQueryBuilder", 5, false);
+                mGetQueryBuilder = QueryBuilderCompat.resolve(providerClass);
+                if (mGetQueryBuilder == null) {
+                    Log.w("MC_REDIRECT", "[QueryHooker] unsupported getQueryBuilder signature, skipping records");
+                }
                 mProviderClass = providerClass;
             }
         }
