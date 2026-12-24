@@ -5,23 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * logcat 真死（serverException=2）App 侧看门狗决策单测。
- *
- * 覆盖轮询触发（连续 3 次命中 2 即重启）与豁免逻辑
- * （启动期 3 不计数、正常/未知复位、通知去重与启动期误报抑制）。
- *
- * 真机注入验证为手动步骤（本机不执行）：
- * 1. 真机以 Root 启动服务，确认主界面状态健康；
- * 2. `adb shell "su -c 'pkill -9 -f \"/system/bin/logcat\"'"` 杀死 server 内的
- *    logcat 子进程（只杀 logcat，不杀 cleaner_server 本体）；
- * 3. 观察 logcat：5s 周期轮询命中 serverException=2，连续 3 次（约 15s）
- *    后 ServerStateMachine 走 killServerProcess + recoverIfTargetRunning；
- * 4. 预期 15-20s 内（ADR-0009 基线）服务恢复 RUNNING，ClientErrorJournal
- *    记一条 SUP.WATCHDOG.RESTART（subject=watchdog-logcat），且只弹出一次
- *    logcat 真死通知（去重窗口内无重复）；
- * 5. 刚重启尚未观测到 AmStart 时 serverException=3，看门狗不计数、不误报。
- */
+/** 单次观察器退出先在服务端恢复，App 只累计连续的升级请求。 */
 class LogcatDeathPolicyTest {
 
     @Test

@@ -1,5 +1,6 @@
 package me.gm.cleaner.runtime.server.process;
 
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.Log;
 
@@ -8,10 +9,10 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import me.gm.cleaner.core.common.RuntimeFileUtils;
-import me.gm.cleaner.runtime.server.BuildConfig;
 import me.gm.cleaner.runtime.server.CleanerServer;
 import me.gm.cleaner.runtime.server.ServerConstants;
 import me.gm.cleaner.runtime.server.util.StringUtils;
@@ -115,8 +116,14 @@ public class ActivityManagerLogsObserver extends BaseProcessObserver {
 
     private final CleanerServer mServer;
     private volatile boolean mHasAmStart = false;
-    private volatile long mStartAtMs = 0L;
-    private volatile long mLastReadAtMs = 0L;
+    private static final String TAG = "ActivityManagerLogsObserver";
+    private final ObserverStallPolicy mPolicy = new ObserverStallPolicy();
+    private final ScheduledExecutorService mMonitor = Executors.newSingleThreadScheduledExecutor();
+    private volatile boolean mExhausted;
+    private Process mProbe;
+    // 仅监督线程读写。连续安静或探针不可用时限制开销，活跃后恢复正常采样。
+    private long mNextProbeAt;
+    private ObserverStallPolicy.Probe mLastProbe;
     private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
 
     /**
@@ -130,55 +137,22 @@ public class ActivityManagerLogsObserver extends BaseProcessObserver {
      */
     private volatile Process mLogcatProcess;
 
-    /** 停止流程是否已开始：用于终结"停止期间才创建出来"的子进程。 */
-    private volatile boolean mStopped = false;
-
-    /**
-     * 主动停止标记：{@link #onDestroy()} 被调用时置位。
-     *
-     * <p>用于区分观察器线程的两种终止：
-     * - 主动停止（用户停止服务 / 服务退出）：广播只是退出副产品，app 侧不应提示；
-     * - 意外死亡（logcat 读取异常）：需要通知 app 侧走看门狗与提示闭环。
-     */
-    private volatile boolean mStopping = false;
+    private volatile boolean mStopping;
 
     public ActivityManagerLogsObserver(final CleanerServer server) {
         mServer = server;
     }
 
+    static String readerCommand(String command, long sinceMillis) {
+        return command + String.format(java.util.Locale.ROOT, " -T %d.%03d",
+                sinceMillis / 1000, sinceMillis % 1000);
+    }
+
     @Override
     public void onStart() {
+        // 注册前固定首轮起点，覆盖排队和创建子进程期间的 AM 事件。所有构建均保留系统日志。
+        final long startedAt = System.currentTimeMillis();
         super.onStart();
-        mStartAtMs = android.os.SystemClock.elapsedRealtime();
-        mLastReadAtMs = 0L;
-        // /system/bin/logcat -c
-        final var clearLogcat = new char[0x15];
-
-        clearLogcat[0x0] = '-';
-        clearLogcat[0x1] = 'p';
-        clearLogcat[0x2] = '}';
-        clearLogcat[0x3] = 'v';
-        clearLogcat[0x4] = 'r';
-        clearLogcat[0x5] = 'b';
-        clearLogcat[0x6] = 'e';
-        clearLogcat[0x7] = '&';
-        clearLogcat[0x8] = 'h';
-        clearLogcat[0x9] = 'b';
-        clearLogcat[0xa] = 'b';
-        clearLogcat[0xb] = '\"';
-        clearLogcat[0xc] = 'b';
-        clearLogcat[0xd] = '`';
-        clearLogcat[0xe] = 'w';
-        clearLogcat[0xf] = 'r';
-        clearLogcat[0x10] = 's';
-        clearLogcat[0x11] = 't';
-        clearLogcat[0x12] = '!';
-        clearLogcat[0x13] = '/';
-        clearLogcat[0x14] = '`';
-
-        for (int i = 0; i < 0x15; ++i) {
-            clearLogcat[i] ^= (i + 0x15) % 19;
-        }
         // @see https://stackoverflow.com/questions/13931729/filtering-logcat-logs-on-commandline
         // /system/bin/logcat -s ActivityManager:V -v threadtime
         final var logcat = new char[0x35];
@@ -332,106 +306,116 @@ public class ActivityManagerLogsObserver extends BaseProcessObserver {
         for (int i = 0; i < 0x14; ++i) {
             phantomProcessRecord[i] ^= (i + 0x14) % 19;
         }
+        final String command = new String(logcat);
+        mMonitor.scheduleWithFixedDelay(() -> inspectReader(command), 15, 15, TimeUnit.SECONDS);
         mExecutor.execute(() -> {
-            Process process = null;
             try {
-                if (BuildConfig.DEBUG) {
+                boolean recovering = false;
+                while (!mStopping) {
                     try {
-                        Runtime.getRuntime().exec(new String(clearLogcat));
-                    } catch (final Throwable e) {
-                        Log.e("AMLogs", "clear logcat failed", e);
-                    }
-                }
-
-                while (true) {
-                    process = Runtime.getRuntime().exec(new String(logcat));
-                    registerLogcatProcess(process);
-                    final var reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-                    for (var line = reader.readLine(); line != null; line = reader.readLine()) {
-                        // 存活心跳：只要还在消费行，尾巴就活着；卡住（Binder 阻塞/logd wedged）
-                        // 时 readLine 不返回，心跳停滞，看门狗据此判假活（区别于 executor 关闭的真死）。
-                        mLastReadAtMs = android.os.SystemClock.elapsedRealtime();
-                        try {
-                            final var parsedStart = parseStartProcLine(line, new String(amStartProc));
-                            if (parsedStart != null) {
-                                if (!mHasAmStart) {
-                                    mHasAmStart = true;
-                                }
-                                final var uid = PackageInfoMapper.getUid(parsedStart.principal);
-                                // 与 BaseProcessObserver 候选资格一致：隔离进程不进挂载链。
-                                if (RuntimeFileUtils.INSTANCE.isIsolatedUid(uid)) {
-                                    continue;
-                                }
-                                if (!isMounterActiveForUid(uid)) {
-                                    continue;
-                                }
-                                final String packageName;
-                                if (getMounter().mountForAllPackages()) {
-                                    packageName = PackageInfoMapper.getPackageName(uid, parsedStart.processName);
-                                } else {
-                                    packageName = PackageInfoMapper.getSrPackageName(uid, parsedStart.processName);
-                                }
-                                if (!TextUtils.isEmpty(packageName)) {
-                                    Log.i("MC_REDIRECT", "[AMLogsObserver] Process start detected: pkg=" + packageName + " pid=" + parsedStart.pid + " uid=" + uid);
-                                    Log.i("MC_REDIRECT", "[AMLogsObserver] Triggering bindMount for " + packageName);
-                                    getMounter().bindMountAsync(packageName, parsedStart.pid, uid);
-                                }
-                            } else {
-                                final var parsedKilling = parseKillingLine(
-                                        line, new String(amKilling), new String(phantomProcessRecord));
-                                if (parsedKilling == null) {
-                                    continue;
-                                }
-                                final var uid = PackageInfoMapper.getUid(parsedKilling.principal);
-                                if (!isMounterActiveForUid(uid)) {
-                                    continue;
-                                }
-                                final var packageName = PackageInfoMapper.getPackageName(uid, parsedKilling.processName);
-                                if (!TextUtils.isEmpty(packageName)) {
-                                    getMounter().notifyProcessKilled(packageName, parsedKilling.pid);
-                                }
+                        // 重拉从创建前开始跟踪，之前的缺口由存活进程挂载核对补偿。
+                        final long since = recovering ? System.currentTimeMillis() : startedAt;
+                        final var child = openChild(readerCommand(command, since), false);
+                        if (child == null) return;
+                        mPolicy.opened(SystemClock.elapsedRealtime());
+                        try (var reader = new BufferedReader(new InputStreamReader(child.getInputStream()))) {
+                            if (recovering && !mStopping) {
+                                mPolicy.processing(SystemClock.elapsedRealtime(), true);
+                                remountAllWithCheck();
+                                mPolicy.processing(SystemClock.elapsedRealtime(), false);
+                                Log.i(TAG, "local reader reopened, mount check requested");
                             }
-                        } catch (StringIndexOutOfBoundsException e) {
-                            Log.e("ActivityManagerLogsObserver", line, e);
-                            if (BuildConfig.DEBUG) {
-                                throw e;
-                            }
+                            readLines(reader, new String(amStartProc), new String(amKilling),
+                                    new String(phantomProcessRecord));
+                            if (!mStopping) Log.w(TAG, "AM reader EOF");
                         }
+                    } catch (IOException | RuntimeException e) {
+                        if (!mStopping) Log.w(TAG, "AM reader failed", e);
+                    } finally {
+                        closeChild(false);
                     }
-                    reader.close();
-                    Thread.sleep(5000);
+                    if (mStopping) return;
+                    final long delay = mPolicy.onFailure(SystemClock.elapsedRealtime());
+                    if (delay < 0) break;
+                    Log.w(TAG, "local reader retry delayMs=" + delay);
+                    Thread.sleep(delay);
+                    recovering = true;
                 }
-            } catch (final IOException | InterruptedException e) {
-                Log.e("ActivityManagerLogsObserver", "Logcat reading loop exited unexpectedly", e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             } finally {
-                // 先终结子进程再广播：回收必须在服务退出路径上同步完成，
-                // 不能依赖另一个线程的 finally 时机（System.exit(0) 会抢先）。
-                stopLogcatProcess();
-                // 仅在非主动停止时广播。主动停止（用户停止服务 / 服务退出）时，
-                // 该广播只是退出副产品；app 侧收到后因 server 已死而查不到
-                // serverException，会把"用户停止服务"误报为"日志猫已退出"。
-                // 意外死亡（logcat 读取异常）不走 onDestroy，标志为 false，仍会广播。
+                mMonitor.shutdownNow();
+                closeChild(true);
+                mExecutor.shutdown();
                 if (!mStopping) {
-                    // 广播失败不得影响子进程回收：原实现把广播放在 destroy 之前，
-                    // 广播抛异常会直接跳过回收。
+                    mExhausted = true;
+                    Log.e(TAG, "AM observation stopped, server recovery required");
                     try {
                         mServer.noticeDispatcher.broadcastIntent(broadcastIntent ->
                                 broadcastIntent.setAction(ServerConstants.ACTION_LOGCAT_SHUTDOWN)
                         );
                     } catch (final Throwable t) {
-                        Log.w("ActivityManagerLogsObserver", "broadcast logcat shutdown failed", t);
+                        Log.w(TAG, "broadcast logcat shutdown failed", t);
                     }
                 }
-                mExecutor.shutdown();
             }
         });
     }
 
-    /**
-     * 纯 JVM 数字判定（android.text.TextUtils 在单测不可 mock）。
-     * 空串返回 false：原 TextUtils 空串语义会导致 parseInt 抛 NumberFormatException，
-     * 该异常不在外层 StringIndexOutOfBounds 捕获内，会直接杀死单线程观察者。
-     */
+    private void readLines(BufferedReader reader, String amStartProc, String amKilling,
+                           String phantomProcessRecord) throws IOException {
+        for (String line; !mStopping && (line = reader.readLine()) != null; ) {
+            if (mStopping) return;
+            mPolicy.processing(SystemClock.elapsedRealtime(), true);
+            try {
+                final var parsedStart = parseStartProcLine(line, amStartProc);
+                if (parsedStart != null) {
+                    if (!mHasAmStart) {
+                        mHasAmStart = true;
+                    }
+                    final var uid = PackageInfoMapper.getUid(parsedStart.principal);
+                    // 与 BaseProcessObserver 候选资格一致：隔离进程不进挂载链。
+                    if (RuntimeFileUtils.INSTANCE.isIsolatedUid(uid)) {
+                        continue;
+                    }
+                    if (!isMounterActiveForUid(uid)) {
+                        continue;
+                    }
+                    final String packageName;
+                    if (getMounter().mountForAllPackages()) {
+                        packageName = PackageInfoMapper.getPackageName(uid, parsedStart.processName);
+                    } else {
+                        packageName = PackageInfoMapper.getSrPackageName(uid, parsedStart.processName);
+                    }
+                    if (!TextUtils.isEmpty(packageName)) {
+                        Log.i("MC_REDIRECT", "[AMLogsObserver] Process start detected: pkg=" + packageName + " pid=" + parsedStart.pid + " uid=" + uid);
+                        Log.i("MC_REDIRECT", "[AMLogsObserver] Triggering bindMount for " + packageName);
+                        getMounter().bindMountAsync(packageName, parsedStart.pid, uid);
+                    }
+                } else {
+                    final var parsedKilling = parseKillingLine(
+                            line, amKilling, phantomProcessRecord);
+                    if (parsedKilling == null) {
+                        continue;
+                    }
+                    final var uid = PackageInfoMapper.getUid(parsedKilling.principal);
+                    if (!isMounterActiveForUid(uid)) {
+                        continue;
+                    }
+                    final var packageName = PackageInfoMapper.getPackageName(uid, parsedKilling.processName);
+                    if (!TextUtils.isEmpty(packageName)) {
+                        getMounter().notifyProcessKilled(packageName, parsedKilling.pid);
+                    }
+                }
+            } catch (StringIndexOutOfBoundsException | NumberFormatException e) {
+                Log.w(TAG, "malformed AM line", e);
+            } finally {
+                mPolicy.processing(SystemClock.elapsedRealtime(), false);
+            }
+        }
+    }
+
+    /** 纯 JVM 数字判定，拒绝空串，超出 int 范围的数字由逐行异常处理跳过。 */
     static boolean isDigitsOnly(String value) {
         if (value == null || value.isEmpty()) {
             return false;
@@ -448,58 +432,96 @@ public class ActivityManagerLogsObserver extends BaseProcessObserver {
         return mHasAmStart;
     }
 
-    public long getStartAtMs() {
-        return mStartAtMs;
+    public boolean requiresServerRecovery() {
+        if (mStopping) return false;
+        if (mExhausted) return true;
+        final var action = mPolicy.inspect(SystemClock.elapsedRealtime());
+        if (action.getRequiresRecovery()) {
+            Log.w(TAG, "AM reader recovery required: " + action);
+            return true;
+        }
+        return false;
     }
 
-    public long getLastReadAtMs() {
-        return mLastReadAtMs;
+    private void inspectReader(String command) {
+        if (mStopping) return;
+        final long now = SystemClock.elapsedRealtime();
+        if (mPolicy.inspect(now) != ObserverStallPolicy.Action.PROBE) {
+            mNextProbeAt = 0;
+            mLastProbe = null;
+            return;
+        }
+        if (now < mNextProbeAt) return;
+        final long progress = mPolicy.progressAt();
+        final var child = mLogcatProcess;
+        if (child == null) return;
+        final var result = probeInput(command, now - progress);
+        if (mStopping || mLogcatProcess != child) return;
+        final var action = mPolicy.confirm(SystemClock.elapsedRealtime(), progress, result);
+        if (result != mLastProbe || action == ObserverStallPolicy.Action.REOPEN) {
+            Log.i(TAG, "AM reader idleMs=" + (now - progress) + " input=" + result + " action=" + action);
+        }
+        mNextProbeAt = result == ObserverStallPolicy.Probe.INPUT ? 0 : now + 60_000L;
+        mLastProbe = result;
+        if (action == ObserverStallPolicy.Action.REOPEN) {
+            synchronized (this) {
+                if (!mStopping && mLogcatProcess == child && mPolicy.progressAt() == progress) {
+                    // 仅关闭当前读取器。原消费线程退出 readLine 后串行重拉，避免并发处理。
+                    closeChild(false);
+                }
+            }
+        }
     }
 
-    public boolean isLogcatShutdown() {
-        return mExecutor.isShutdown();
+    // 同一过滤流中只取上次读取之后的首条消息。缓冲区标题不属于输入，探针失败不算挂起。
+    private ObserverStallPolicy.Probe probeInput(String command, long idleMs) {
+        final long since = (System.currentTimeMillis() - idleMs) / 1000 + 1;
+        try {
+            final var probe = openChild(command + " -d -T " + since + ".000 -m 1", true);
+            if (probe == null || !probe.waitFor(5, TimeUnit.SECONDS) || probe.exitValue() != 0) {
+                return ObserverStallPolicy.Probe.UNKNOWN;
+            }
+            try (var reader = new BufferedReader(new InputStreamReader(probe.getInputStream()))) {
+                for (String line; (line = reader.readLine()) != null; ) {
+                    if (line.contains(" ActivityManager:")) return ObserverStallPolicy.Probe.INPUT;
+                }
+            }
+            return ObserverStallPolicy.Probe.QUIET;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return ObserverStallPolicy.Probe.UNKNOWN;
+        } catch (IOException | RuntimeException e) {
+            return ObserverStallPolicy.Probe.UNKNOWN;
+        } finally {
+            closeChild(true);
+        }
     }
 
     @Override
     public void onDestroy() {
-        super.onDestroy();
-        // 主动停止标记：区分"观察器意外死亡"（需通知 app）与"服务正在停止"
-        // （广播只是退出副产品，不应让 app 侧弹"日志猫已退出"）。
         mStopping = true;
+        mMonitor.shutdownNow();
         mExecutor.shutdownNow();
-        // 同步终结采集子进程：必须在 onDestroy 返回前完成，
-        // 因为调用方紧接着 System.exit(0) 终止 JVM，届时另一个线程的
-        // finally 块不会再有机会执行 destroy。
-        stopLogcatProcess();
+        closeChild(true);
+        closeChild(false);
+        super.onDestroy();
     }
 
-    /**
-     * 登记当前采集子进程。
-     *
-     * <p>若停止流程已经开始（{@link #mStopped}），说明本进程是在停止过程中
-     * 才被创建出来的——此时必须立即终结它，否则它将成为无人回收的孤儿。
-     */
-    private synchronized void registerLogcatProcess(final Process process) {
-        if (mStopped) {
-            destroyProcess(process);
-            return;
-        }
-        mLogcatProcess = process;
+    // 创建、登记和停止使用同一把锁，保证 onDestroy 返回后不会新建读取或探针进程。
+    private synchronized Process openChild(String command, boolean probe) throws IOException {
+        if (mStopping || (probe && mMonitor.isShutdown())) return null;
+        final var child = Runtime.getRuntime().exec(command);
+        if (probe) mProbe = child;
+        else mLogcatProcess = child;
+        return child;
     }
 
-    /**
-     * 同步终结采集子进程。
-     *
-     * <p>幂等：重复调用时无副作用。停止标记置位后，停止期间新创建的
-     * 子进程会被 {@link #registerLogcatProcess} 立即终结。
-     */
-    private synchronized void stopLogcatProcess() {
-        mStopped = true;
-        final var process = mLogcatProcess;
-        mLogcatProcess = null;
-        if (process != null) {
-            destroyProcess(process);
-        }
+    private synchronized void closeChild(boolean probe) {
+        final var child = probe ? mProbe : mLogcatProcess;
+        if (child == null) return;
+        if (probe) mProbe = null;
+        else mLogcatProcess = null;
+        destroyProcess(child);
     }
 
     /**
@@ -508,18 +530,26 @@ public class ActivityManagerLogsObserver extends BaseProcessObserver {
      * <p>每步独立兜底异常：回收失败不得向上抛出，否则会中断服务退出流程。
      */
     private static void destroyProcess(final Process process) {
-        process.destroy();
         try {
+            process.destroy();
             if (!process.waitFor(1, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
                 process.waitFor(500, TimeUnit.MILLISECONDS);
             }
         } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
-            process.destroyForcibly();
+            forceStop(process);
         } catch (final RuntimeException e) {
-            Log.w("ActivityManagerLogsObserver", "destroy logcat process failed", e);
+            Log.w(TAG, "destroy logcat process failed", e);
+            forceStop(process);
+        }
+    }
+
+    private static void forceStop(Process process) {
+        try {
             process.destroyForcibly();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "force stop logcat failed", e);
         }
     }
 }

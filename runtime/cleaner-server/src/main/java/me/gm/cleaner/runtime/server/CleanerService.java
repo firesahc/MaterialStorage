@@ -44,7 +44,6 @@ import me.gm.cleaner.server.ICleanerService;
 import me.gm.cleaner.server.IFileChangeObserver;
 import me.gm.cleaner.runtime.server.hookbridge.MediaProviderHookGateway;
 import me.gm.cleaner.runtime.server.process.ActivityManagerLogsObserver;
-import me.gm.cleaner.runtime.server.process.ObserverStallPolicy;
 import me.gm.cleaner.runtime.server.recording.FileSystemObserver;
 import me.gm.cleaner.runtime.server.lifecycle.ObserverManager;
 import me.gm.cleaner.runtime.server.storage.StorageEventListenerDelegate;
@@ -72,26 +71,6 @@ public class CleanerService extends ICleanerService.Stub {
         throw new SecurityException(String.valueOf(func));
     }
 
-    /**
-     * logd 旁路探针：疑似假活时确认 logd 本身是否响应。
-     * logd wedged 时杀 server 无用（新 tail 照样读不到行），此时必须放行。
-     */
-    private static boolean probeLogdResponsive() {
-        try {
-            final var process = Runtime.getRuntime().exec(new String[]{"logcat", "-d", "-t", "1"});
-            final boolean exited = process.waitFor(
-                    ObserverStallPolicy.LOGD_PROBE_TIMEOUT_MS,
-                    java.util.concurrent.TimeUnit.MILLISECONDS);
-            if (!exited) {
-                process.destroy();
-                return false;
-            }
-            return process.exitValue() == 0;
-        } catch (final Throwable t) {
-            return false;
-        }
-    }
-
     @Override
     public int getServerVersion() {
         if (RuntimeFileUtils.INSTANCE.toAppId(Binder.getCallingUid()) != mManagerAid) {
@@ -107,34 +86,31 @@ public class CleanerService extends ICleanerService.Stub {
         if (observers.isEmpty() && !MediaProviderHookGateway.pingBinder()) {
             return 4;
         }
+        // 注册表遍历无序，先采集后按优先级返回，启动状态不得遮蔽已确认的观察器故障。
+        final var health = new ObserverHealth();
         for (final var observer : observers) {
-            if (observer instanceof final ActivityManagerLogsObserver activityManagerObserver) {
-                if (activityManagerObserver.isLogcatShutdown()) {
-                    return 2;
-                }
-                if (ObserverStallPolicy.INSTANCE.isStalled(
-                        android.os.SystemClock.elapsedRealtime(),
-                        activityManagerObserver.getStartAtMs(),
-                        activityManagerObserver.getLastReadAtMs())) {
-                    // 疑似假活：先确认 logd 本身响应，排除 logd wedged 导致的误杀
-                    //（logd 死了杀 server 也没用，新 tail 照样读不到行）。
-                    if (probeLogdResponsive()) {
-                        return 2;
-                    }
-                    android.util.Log.w("CleanerService",
-                            "observer stall suspected but logd wedged, skip kill");
-                    return 0;
-                }
-                if (!activityManagerObserver.hasAmStart()) {
-                    return 3;
-                }
+            if (observer instanceof final ActivityManagerLogsObserver am) {
+                // Binder 只读监督结果，查询本身不启动探针、不重启进程。
+                health.recoveryRequired = am.requiresServerRecovery();
+                health.waitingForStart = !am.hasAmStart();
             } else if (observer instanceof StorageMountObserver) {
-                if (!StorageEventListenerDelegate.isPrimaryStorageMounted) {
-                    return 6;
-                }
+                health.storageUnavailable = !StorageEventListenerDelegate.isPrimaryStorageMounted;
             }
         }
-        return 0;
+        return health.exception();
+    }
+
+    static final class ObserverHealth {
+        boolean recoveryRequired;
+        boolean storageUnavailable;
+        boolean waitingForStart;
+
+        int exception() {
+            if (recoveryRequired) return 2;
+            if (storageUnavailable) return 6;
+            if (waitingForStart) return 3;
+            return 0;
+        }
     }
 
     @Override

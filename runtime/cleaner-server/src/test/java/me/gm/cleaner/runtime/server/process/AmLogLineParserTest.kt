@@ -10,6 +10,15 @@ import org.junit.Test
  * 解析禁止依赖 tag 下标（历史教训：INDEX_OF_TAG 按发射线程位宽随机丢行）。
  */
 class AmLogLineParserTest {
+    @Test
+    fun `从注册前的毫秒时间持续读取且不清空缓冲区`() {
+        val base = "/system/bin/logcat -s ActivityManager:V -v threadtime"
+        assertEquals("$base -T 1798114597.005",
+            ActivityManagerLogsObserver.readerCommand(base, 1798114597005L))
+        assertEquals("$base -T 1798114598.000",
+            ActivityManagerLogsObserver.readerCommand(base, 1798114598000L))
+    }
+
     private val startTag = "ActivityManager: Start proc"
     private val killingTag = "ActivityManager: Killing"
     private val phantom = "PhantomProcessRecord"

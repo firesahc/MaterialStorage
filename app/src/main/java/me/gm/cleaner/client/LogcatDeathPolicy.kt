@@ -1,22 +1,12 @@
 package me.gm.cleaner.client
 
-/**
- * logcat 观察器真死/假活（serverException=2）的 App 侧监督决策纯函数。
- *
- * 背景：cleaner_server 进程活着但 logcat 观察线程已不可逆退出，
- * 或线程活着但心跳停滞（readLine 被 wedged/logd 或下游 Binder 阻塞），
- * Binder ping 依然成功，假死看门狗无法发现。此时 CleanerService.getServerException()
- * 返回 2，App 侧看门狗轮询命中后复用既有 kill+recover 闭环重启整个 server
- * 进程（server 内不另建 Observer 重建路径，与架构铁律一致）。
- *
- * 本对象不依赖 Android 框架，便于 JVM 单测覆盖轮询触发与豁免逻辑。
- */
+/** App 只对服务端确认需要升级的观察器故障计数。局部重拉和输入安静不触发服务重启。 */
 object LogcatDeathPolicy {
     /** server 正常。 */
     const val EXCEPTION_NONE = 0
 
-    /** logcat 观察器真死：ActivityManagerLogsObserver 线程已退出，不可逆。 */
-    const val EXCEPTION_LOGOAT_SHUTDOWN = 2
+    /** 局部重拉预算耗尽或处理线程确认阻塞。 */
+    const val EXCEPTION_OBSERVER_RECOVERY_REQUIRED = 2
 
     /** 启动期：尚未观测到 AmStart，不是故障，看门狗与通知必须豁免。 */
     const val EXCEPTION_NO_AM_START_YET = 3
@@ -32,7 +22,7 @@ object LogcatDeathPolicy {
      * - 其他（含 0 正常与 null 未知）→ 复位为 0。
      */
     fun nextDeadCount(current: Int, exception: Int?): Int =
-        if (exception == EXCEPTION_LOGOAT_SHUTDOWN) current + 1 else 0
+        if (exception == EXCEPTION_OBSERVER_RECOVERY_REQUIRED) current + 1 else 0
 
     /** 连续命中达到阈值（沿用看门狗 5s 周期/连续 3 次基线）即触发重启。 */
     fun shouldRestart(deadCount: Int, threshold: Int = 3): Boolean =
@@ -53,6 +43,6 @@ object LogcatDeathPolicy {
     ): Boolean {
         if (nowElapsed - lastNotifiedElapsed < dedupMs) return false
         if (exception == null) return true
-        return exception == EXCEPTION_LOGOAT_SHUTDOWN
+        return exception == EXCEPTION_OBSERVER_RECOVERY_REQUIRED
     }
 }

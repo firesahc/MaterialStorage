@@ -1,64 +1,73 @@
 package me.gm.cleaner.runtime.server.process
 
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import me.gm.cleaner.runtime.server.process.ObserverStallPolicy.Action
+import me.gm.cleaner.runtime.server.process.ObserverStallPolicy.Probe
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ObserverStallPolicyTest {
+    private val policy = ObserverStallPolicy()
 
     @Test
-    fun `未启动不判`() {
-        assertFalse(ObserverStallPolicy.isStalled(1_000_000L, 0L, 0L))
-    }
-
-    @Test
-    fun `宽限期内不判`() {
-        assertFalse(ObserverStallPolicy.isStalled(100_000L, 0L + 1L, 0L))
-        assertFalse(ObserverStallPolicy.isStalled(100_000L, 1L, 90_000L))
-    }
-
-    @Test
-    fun `宽限期后从未读到行判假活`() {
-        assertTrue(ObserverStallPolicy.isStalled(500_000L, 1L, 0L))
-    }
-
-    @Test
-    fun `心跳新鲜不判`() {
-        assertTrue(
-            ObserverStallPolicy.isStalled(
-                nowMs = 500_000L,
-                startAtMs = 1L,
-                lastReadAtMs = 499_000L,
-                graceMs = 0L,
-                stallMs = 5_000L,
-            ).not(),
+    fun onlyBlockedOperationsRequireProcessRecovery() {
+        assertEquals(
+            listOf(Action.CLOSE_BLOCKED, Action.PROCESSING_BLOCKED),
+            Action.values().filter { it.requiresRecovery },
         )
     }
 
     @Test
-    fun `心跳停滞超阈判假活`() {
-        assertTrue(
-            ObserverStallPolicy.isStalled(
-                nowMs = 500_000L,
-                startAtMs = 1L,
-                lastReadAtMs = 100_000L,
-                graceMs = 0L,
-                stallMs = 5_000L,
-            ),
-        )
+    fun quietAndUnknownNeverEscalate() {
+        assertEquals(Action.WAIT, policy.inspect(999_999))
+        policy.opened(1)
+        assertEquals(Action.WAIT, policy.inspect(300_000))
+        repeat(10) {
+            val now = 300_001L + it * 15_000L
+            assertEquals(Action.PROBE, policy.inspect(now))
+            assertEquals(Action.WAIT, policy.confirm(now, 1, Probe.QUIET))
+            assertEquals(Action.WAIT, policy.confirm(now, 1, Probe.UNKNOWN))
+        }
     }
 
     @Test
-    fun `logd不响应时不判死`() {
-        assertFalse(
-            ObserverStallPolicy.isStalled(
-                nowMs = 500_000L,
-                startAtMs = 1L,
-                lastReadAtMs = 100_000L,
-                graceMs = 0L,
-                stallMs = 5_000L,
-                logdResponsive = false,
-            ),
-        )
+    fun twoConfirmedInputsReopenOnlyTheCurrentReader() {
+        policy.opened(1)
+        assertEquals(Action.WAIT, policy.confirm(300_001, 1, Probe.INPUT))
+        assertEquals(Action.WAIT, policy.confirm(315_001, 1, Probe.UNKNOWN))
+        assertEquals(Action.WAIT, policy.confirm(330_001, 1, Probe.INPUT))
+        assertEquals(Action.REOPEN, policy.confirm(345_001, 1, Probe.INPUT))
+        assertEquals(Action.WAIT, policy.inspect(375_000))
+        assertEquals(Action.CLOSE_BLOCKED, policy.inspect(375_001))
+        assertEquals(1000L, policy.onFailure(375_002))
+        assertEquals(Action.WAIT, policy.inspect(375_003))
+        policy.opened(376_002)
+        assertEquals(Action.WAIT, policy.confirm(700_000, 1, Probe.INPUT))
+        assertEquals(Action.WAIT, policy.confirm(700_001, 376_002, Probe.INPUT))
+    }
+
+    @Test
+    fun progressInvalidatesProbeAndProcessingStallClearsOnReturn() {
+        policy.opened(1)
+        assertEquals(Action.WAIT, policy.confirm(300_001, 1, Probe.INPUT))
+        policy.processing(300_002, true)
+        assertEquals(Action.WAIT, policy.confirm(300_003, 1, Probe.INPUT))
+        assertEquals(Action.WAIT, policy.inspect(480_001))
+        assertEquals(Action.PROCESSING_BLOCKED, policy.inspect(480_002))
+        policy.processing(480_003, false)
+        assertEquals(Action.WAIT, policy.inspect(480_004))
+        assertEquals(Action.WAIT, policy.confirm(700_000, 480_003, Probe.INPUT))
+    }
+
+    @Test
+    fun retriesAreLimitedAcrossReopensAndExpire() {
+        policy.opened(1)
+        assertEquals(1000L, policy.onFailure(100))
+        policy.opened(1100)
+        assertEquals(2000L, policy.onFailure(1200))
+        policy.opened(3200)
+        assertEquals(4000L, policy.onFailure(3300))
+        policy.opened(7300)
+        assertEquals(-1L, policy.onFailure(8000))
+        assertEquals(1000L, policy.onFailure(1_900_000))
     }
 }

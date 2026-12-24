@@ -1,42 +1,74 @@
 package me.gm.cleaner.runtime.server.process
 
-/**
- * logcat 尾巴假活判定纯函数。
- *
- * 真死（executor 关闭）由 [ActivityManagerLogsObserver.isLogcatShutdown] 直接报告；
- * 本对象覆盖另一种死法：线程活着但停滞（readLine 被 logd wedged 或下游 Binder
- * 调用阻塞），此时 hasAmStart 闩锁早已置位、shutdown 标志永不落，看门狗只能靠
- * 心跳停滞发现。命中即等同真死（serverException=2），复用既有 kill+recover 闭环。
- *
- * @param nowMs 当前 elapsedRealtime
- * @param startAtMs 观察器 onStart 时刻（0 表示未启动，不判）
- * @param lastReadAtMs 最近消费到行时刻（0 表示从未读到行）
- */
-internal object ObserverStallPolicy {
-    /** 启动宽限：覆盖进程启动期的天然低流量，避免误杀。 */
-    const val START_GRACE_MS: Long = 300_000L
+/** 一个实例只监督一个观察器。时间均为 elapsedRealtime，探针结果须与取样时的读取代次匹配。 */
+internal class ObserverStallPolicy {
+    enum class Probe { INPUT, QUIET, UNKNOWN }
+    enum class Action(val requiresRecovery: Boolean = false) {
+        WAIT, PROBE, REOPEN, CLOSE_BLOCKED(true), PROCESSING_BLOCKED(true)
+    }
 
-    /** 心跳停滞阈值：超过即疑似假活，需旁路探针确认 logd 本身正常再判死。 */
-    const val STALL_THRESHOLD_MS: Long = 180_000L
+    private var started = -1L
+    private var progress = -1L
+    private var processing = false
+    private var confirmations = 0
+    private var reopening = -1L
+    private val failures = java.util.ArrayDeque<Long>()
 
-    /** 旁路探针 `logcat -d -t 1` 超时：超过即判 logd wedged，本次不杀。 */
-    const val LOGD_PROBE_TIMEOUT_MS: Long = 5_000L
+    @Synchronized
+    fun opened(now: Long) {
+        started = now
+        progress = now
+        processing = false
+        confirmations = 0
+        reopening = -1L
+    }
 
-    @JvmOverloads
-    fun isStalled(
-        nowMs: Long,
-        startAtMs: Long,
-        lastReadAtMs: Long,
-        graceMs: Long = START_GRACE_MS,
-        stallMs: Long = STALL_THRESHOLD_MS,
-        logdResponsive: Boolean = true,
-    ): Boolean {
-        // logd 自身 wedged 时杀 server 无用（新 tail 照样读不到行），
-        // 此时不判死；用户可见性由既有“日志猫已退出”通知分支承担。
-        if (!logdResponsive) return false
-        if (startAtMs <= 0L) return false
-        if (nowMs - startAtMs < graceMs) return false
-        if (lastReadAtMs <= 0L) return true
-        return nowMs - lastReadAtMs >= stallMs
+    @Synchronized
+    fun processing(now: Long, busy: Boolean) {
+        progress = now
+        processing = busy
+        reopening = -1L
+        confirmations = 0
+    }
+
+    @Synchronized
+    fun inspect(now: Long): Action = when {
+        started < 0 -> Action.WAIT
+        reopening >= 0 -> if (now - reopening >= CLOSE_TIMEOUT_MS) Action.CLOSE_BLOCKED else Action.WAIT
+        now - progress < STALL_MS -> Action.WAIT
+        // 正在处理挂载或回调时，杀读取子进程无法打断阻塞，另开线程又会造成双消费。
+        processing -> Action.PROCESSING_BLOCKED
+        now - started < START_GRACE_MS -> Action.WAIT
+        else -> Action.PROBE
+    }
+
+    @Synchronized
+    fun confirm(now: Long, sampledProgress: Long, result: Probe): Action {
+        if (sampledProgress != progress || inspect(now) != Action.PROBE) return Action.WAIT
+        confirmations = if (result == Probe.INPUT) confirmations + 1 else 0
+        if (confirmations < 2) return Action.WAIT
+        reopening = now
+        return Action.REOPEN
+    }
+
+    @Synchronized
+    fun progressAt(): Long = progress
+
+    /** EOF、读写异常、确认停滞共用滚动预算。返回负数表示停止本地恢复。 */
+    @Synchronized
+    fun onFailure(now: Long): Long {
+        started = -1L
+        while (failures.isNotEmpty() && now - failures.first >= WINDOW_MS) failures.removeFirst()
+        if (failures.size >= MAX_RETRIES) return -1L
+        failures.addLast(now)
+        return 1_000L shl (failures.size - 1)
+    }
+
+    private companion object {
+        const val START_GRACE_MS = 300_000L
+        const val STALL_MS = 180_000L
+        const val CLOSE_TIMEOUT_MS = 30_000L
+        const val WINDOW_MS = 30 * 60_000L
+        const val MAX_RETRIES = 3
     }
 }
