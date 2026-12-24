@@ -80,18 +80,19 @@ object ServiceStatusFormatter {
             "DEGRADED" -> s.get(R.string.service_status_summary_degraded)
             else -> s.get(R.string.service_status_summary_unavailable)
         }
-        return "$base · ${vfsSummary(s, status.vfs, configured)}"
+        return "$base · ${vfsSummary(s, status.vfs, configured, includeHistory = false)}"
     }
 
     fun vfsSummary(
         s: StatusStrings,
         layer: OrchestratedLayerStatus,
         configured: Int,
+        includeHistory: Boolean = true,
     ): String {
         if (configured == 0) return s.get(R.string.storage_redirect_no_mount_rules)
         val mountedPackages = layer.metrics["mountedPackages"]?.toIntOrNull() ?: 0
         val recordedPids = layer.metrics["recordedPids"]?.toIntOrNull() ?: 0
-        val failedPids = layer.metrics["mountFailedPids"]?.toIntOrNull() ?: 0
+        val failedPids = layer.metrics["mountFailedPids"]?.toIntOrNull()
         val attempts = layer.metrics["mountTotalAttempts"]?.toIntOrNull() ?: 0
         val failures = layer.metrics["mountFailureCount"]?.toIntOrNull() ?: 0
         val parts = mutableListOf(s.get(R.string.service_status_configured_apps, configured))
@@ -101,8 +102,13 @@ object ServiceStatusFormatter {
         if (recordedPids > 0) {
             parts += s.get(R.string.service_status_recorded_processes, recordedPids)
         }
-        if (failedPids > 0 || failures > 0) {
-            parts += s.get(R.string.service_status_exceptions, maxOf(failedPids, failures))
+        // 当前失败进程数和服务累计失败次数不能混用。旧快照缺失的指标也不能推断为 0。
+        if (failedPids != null && (failedPids > 0 || (includeHistory && failures > 0))) {
+            parts += s.get(R.string.service_status_failed_processes, failedPids)
+        }
+        if (!includeHistory) return parts.joinToString(" · ")
+        if (failures > 0) {
+            parts += s.get(R.string.service_status_total_failures, failures)
         }
         // 统一错误码下钻：让用户与支持人员无需导出诊断包即可定位故障类别。
         layer.metrics["topErrorCode"]?.takeIf { it.isNotBlank() }?.let { code ->

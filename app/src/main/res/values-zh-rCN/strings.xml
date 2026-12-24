@@ -153,7 +153,8 @@
     <string name="service_status_configured_apps">%d 个应用</string>
     <string name="service_status_mounted_packages">%d 个已处理</string>
     <string name="service_status_recorded_processes">%d 个进程</string>
-    <string name="service_status_exceptions">%d 个异常</string>
+    <string name="service_status_failed_processes">当前挂载失败进程数：%d</string>
+    <string name="service_status_total_failures">累计挂载失败 %d 次</string>
     <string name="service_status_attempts">%d 次尝试</string>
     <string name="service_status_top_error_code">最近错误：%1$s</string>
     <string name="service_status_retry_with_max">第 %1$d/%2$d 次尝试</string>

@@ -3,6 +3,7 @@ package me.gm.cleaner.client.ui
 import java.util.Locale
 import me.gm.cleaner.R
 import me.gm.cleaner.client.OrchestratedLayerStatus
+import me.gm.cleaner.client.OrchestratedRuntimeStatus
 import me.gm.cleaner.client.ServerState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -76,7 +77,7 @@ class ServiceStatusFormatterTest {
     }
 
     @Test
-    fun `vfsSummary 组合挂载数_进程数_异常数_topErrorCode`() {
+    fun `vfsSummary 当前失败进程与累计失败次数各自显示`() {
         val layer = OrchestratedLayerStatus(
             state = "HEALTHY",
             metrics = mapOf(
@@ -90,8 +91,42 @@ class ServiceStatusFormatterTest {
         )
         val out = ServiceStatusFormatter.vfsSummary(fake, layer, configured = 4)
         assertEquals(
-            "configured=4 · mounted=3 · pids=5 · exceptions=2 · topError=MOUNT.SETNS.OPEN_FAILED · attempts=10",
+            "configured=4 · mounted=3 · pids=5 · failedPids=1 · totalFailures=2 · topError=MOUNT.SETNS.OPEN_FAILED · attempts=10",
             out
+        )
+        val status = OrchestratedRuntimeStatus(health = "DEGRADED", vfs = layer)
+        assertTrue(ServiceStatusFormatter.topSummary(fake, status, 4).endsWith(" · failedPids=1"))
+    }
+
+    @Test
+    fun `历史挂载失败只在详情显示且不计入当前失败进程数`() {
+        val layer = OrchestratedLayerStatus(
+            state = "HEALTHY",
+            metrics = mapOf(
+                "mountFailedPids" to "0",
+                "mountFailureCount" to "32",
+                "mountTotalAttempts" to "133",
+                "topErrorCode" to "MOUNT.SETNS.FAILED",
+            ),
+        )
+        val status = OrchestratedRuntimeStatus(health = "HEALTHY", vfs = layer)
+        assertEquals("healthy_summary · configured=43", ServiceStatusFormatter.topSummary(fake, status, 43))
+        assertEquals(
+            "configured=43 · failedPids=0 · totalFailures=32 · topError=MOUNT.SETNS.FAILED · attempts=133",
+            ServiceStatusFormatter.vfsSummary(fake, layer, 43),
+        )
+    }
+
+    @Test
+    fun `无故障时省略失败统计且不推断缺失的当前失败进程数`() {
+        val layer = OrchestratedLayerStatus(
+            metrics = mapOf("mountFailedPids" to "0", "mountFailureCount" to "0")
+        )
+        assertEquals("configured=1", ServiceStatusFormatter.vfsSummary(fake, layer, 1))
+        val historicalOnly = layer.copy(metrics = mapOf("mountFailureCount" to "2"))
+        assertEquals(
+            "configured=1 · totalFailures=2",
+            ServiceStatusFormatter.vfsSummary(fake, historicalOnly, 1),
         )
     }
 
@@ -313,7 +348,8 @@ class ServiceStatusFormatterTest {
             R.string.service_status_configured_apps to "configured=%d",
             R.string.service_status_mounted_packages to "mounted=%d",
             R.string.service_status_recorded_processes to "pids=%d",
-            R.string.service_status_exceptions to "exceptions=%d",
+            R.string.service_status_failed_processes to "failedPids=%d",
+            R.string.service_status_total_failures to "totalFailures=%d",
             R.string.service_status_top_error_code to "topError=%s",
             R.string.service_status_attempts to "attempts=%d",
             R.string.service_status_retry_with_max to "retry %d/%d",

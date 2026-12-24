@@ -180,7 +180,8 @@
     <string name="service_status_configured_apps">%d apps</string>
     <string name="service_status_mounted_packages">%d handled</string>
     <string name="service_status_recorded_processes">%d processes</string>
-    <string name="service_status_exceptions">%d exceptions</string>
+    <string name="service_status_failed_processes">Processes with current mount failures: %d</string>
+    <string name="service_status_total_failures">Total mount failures: %d</string>
     <string name="service_status_attempts">%d attempts</string>
     <string name="service_status_top_error_code">Last error: %1$s</string>
     <string name="service_status_retry_with_max">Attempt %1$d/%2$d</string>
