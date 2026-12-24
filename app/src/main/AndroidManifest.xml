@@ -93,6 +93,12 @@
                 android:resource="@xml/filepaths" />
         </provider>
 
+        <service
+            android:name=".starter.BootLaunchJob"
+            android:directBootAware="true"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <receiver
             android:name=".starter.BootCompleteReceiver"
             android:directBootAware="true"

@@ -26,7 +26,7 @@ public class NoticeDispatcher {
 
     private Intent buildIntent(final Consumer<Intent> callback) {
         final var extra = new Bundle(1);
-        extra.putBinder(ServerConstants.EXTRA_BINDER, mServer.cleanerService);
+        BinderSender.putServer(extra, mServer.cleanerService);
         @SuppressLint("WrongConstant") final var intent = new Intent()
                 .setClassName(mServer, ServerConstants.RECEIVER_ACTIVITY_NAME)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK)

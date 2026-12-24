@@ -24,6 +24,25 @@ public class BinderSender {
     private static final String TAG = "BinderSender";
     private static final Set<Integer> PID_SET = new HashSet<>();
     private static CleanerService sCleanerService;
+    private static android.os.FileObserver rebindObserver;
+
+    // 进程观察回调可能早于 App provider 就绪。由 App 显式请求同一实例回传，
+    // 不依赖重复启动服务，也不从控制文件读取任何调用目标。
+    private static void watchRebind(final CleanerService service) {
+        final String token = System.getenv("MC_SUPERVISOR_TOKEN");
+        if (token == null) return;
+        final String dir = "/data/user_de/0/" + ServerConstants.APPLICATION_ID + "/files";
+        rebindObserver = new android.os.FileObserver(dir, android.os.FileObserver.MOVED_TO) {
+            private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+            private final Runnable resend = () -> sendBinderToManger(service, 0);
+            @Override public void onEvent(int event, String path) {
+                if (!("mc_supervisor.rebind." + token).equals(path)) return;
+                handler.removeCallbacks(resend);
+                handler.post(resend);
+            }
+        };
+        rebindObserver.startWatching();
+    }
 
     private static class ProcessObserver extends ProcessObserverAdapter {
         @Override
@@ -96,6 +115,7 @@ public class BinderSender {
 
     public static void register(final CleanerService cleanerService) {
         sCleanerService = cleanerService;
+        watchRebind(cleanerService);
 
         try {
             SystemService.registerProcessObserver(new ProcessObserver());
@@ -113,6 +133,12 @@ public class BinderSender {
                 Log.w(TAG, "Failed to register uid observer", tr);
             }
         }
+    }
+
+    static void putServer(Bundle extra, android.os.IBinder binder) {
+        extra.putBinder(ServerConstants.EXTRA_BINDER, binder);
+        extra.putString("mc_supervisor", System.getenv("MC_SUPERVISOR_TOKEN"));
+        extra.putInt("mc_child", android.os.Process.myPid());
     }
 
     static void sendBinderToManger(final Binder binder, final int userId) {
@@ -140,7 +166,7 @@ public class BinderSender {
             if (provider == null) return;
 
             final var extra = new Bundle(1);
-            extra.putBinder(ServerConstants.EXTRA_BINDER, binder);
+            putServer(extra, binder);
 
             final var reply = IContentProviderKt.callCompat(provider, null, name, "sendBinder", null, extra);
         } catch (final Throwable tr) {

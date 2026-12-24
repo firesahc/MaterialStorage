@@ -5,13 +5,13 @@ import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
-import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.gm.cleaner.R
 import me.gm.cleaner.client.CleanerClient
+import me.gm.cleaner.client.CleanerServerLauncher
 import me.gm.cleaner.client.OrchestratedLayerStatus
 import me.gm.cleaner.client.OrchestratedRuntimeStatus
 import me.gm.cleaner.client.ServerState
@@ -73,12 +73,12 @@ data class StatusCardViewState(
  * - 文案/色值计算全部委托 [ServiceStatusFormatter]（纯函数），本类只做 View 绑定；
  * - 不持有 Fragment / Context；View 引用经 [attach]/[detach] 与视图生命周期对齐。
  *
- * 外部依赖（Shell.isRoot / srPackages / 手动停止标记）以 lambda 注入，单测可替换。
+ * 外部依赖（启动授权状态 / srPackages / 手动停止标记）以 lambda 注入，单测可替换。
  */
 class StatusCardController(
     private val strings: StatusStrings,
     private val getOrchestratedStatus: () -> OrchestratedRuntimeStatus? = CleanerClient::getOrchestratedStatus,
-    private val isRoot: () -> Boolean = { runCatching { Shell.getShell().isRoot }.getOrDefault(false) },
+    private val isRoot: () -> Boolean = { CleanerServerLauncher.rootDeniedAtLaunch.not() },
     private val configuredCount: () -> Int = { ConfiguredPolicyStoreProvider.instance.srPackages.size },
     private val isManuallyStopped: () -> Boolean = { ServerStateMachine.isSessionManuallyStopped },
     private val guard: () -> Boolean = { true },

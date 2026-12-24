@@ -18,9 +18,9 @@ class ServerBridgeActivity : Activity() {
         val extra = intent.getBundleExtra(Intent.EXTRA_RESTRICTIONS_BUNDLE)
         if (extra != null) {
             val binder = extra.getBinder(BinderProvider.EXTRA_BINDER)
-            if (binder != null) {
+            if (binder != null && extra.getString("mc_supervisor") != null) {
                 Log.i("MC/Test", "ServerBridgeActivity: received binder from intent extras")
-                CleanerClient.onBinderReceived(binder)
+                CleanerClient.onBinderReceived(this, binder, extra)
             }
             intent.removeExtra(Intent.EXTRA_RESTRICTIONS_BUNDLE)
         }

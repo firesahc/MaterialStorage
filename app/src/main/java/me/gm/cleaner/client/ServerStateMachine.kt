@@ -3,7 +3,6 @@ package me.gm.cleaner.client
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
-import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,7 +19,6 @@ import me.gm.cleaner.client.ui.evaluateVersionStaleness
 import me.gm.cleaner.client.ui.shouldNotifyStale
 import me.gm.cleaner.core.common.err.ErrorCodes
 import me.gm.cleaner.core.common.err.ErrorEvent
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * cleaner_server 状态机。
@@ -53,11 +51,12 @@ object ServerStateMachine {
     val state: StateFlow<ServerState> = _state.asStateFlow()
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val launchGeneration = AtomicLong(0)
+    private val lifecycle = LaunchFlight(scope)
 
     @Volatile
     private var appContext: Context? = null
     private var crashCount = 0
+    private var lastConnectedAt = 0L
 
     /** 假死监督的连续超时计数；任一次成功探测即清零。 */
     @Volatile
@@ -94,50 +93,57 @@ object ServerStateMachine {
         }
     }
 
-    fun ensureResponsive() {
-        // 启动中的慢初始化由 launch 流程自身的 binder timeout 兜底，
-        // watchdog 只监督已进入 RUNNING 的稳态服务。
-        if (!ServiceBootStateStore.shouldRun()) return
-        if (_state.value != ServerState.RUNNING) return
+    private var sampled: CleanerClient.Connection? = null
 
-        // 既有 Binder ping 逻辑不动：进程假死（Binder 无响应）走原闭环。
-        if (CleanerClient.pingBinderWithTimeout()) {
+    private fun ensureResponsive() {
+        if (!CleanerServerLauncher.isOwnerUser || !ServiceBootStateStore.shouldRun() ||
+            _state.value != ServerState.RUNNING) return
+        val current = CleanerClient.connection ?: return
+        if (sampled !== current) {
+            sampled = current
             unresponsiveCount = 0
-        } else {
-            unresponsiveCount++
-            Log.w(
-                TAG,
-                "watchdog: server unresponsive ($unresponsiveCount/$WATCHDOG_FAILURE_THRESHOLD)"
-            )
-            if (unresponsiveCount < WATCHDOG_FAILURE_THRESHOLD) return
-
-            // 连续超时判定假死：强停并走既有恢复流程重新拉起。
-            unresponsiveCount = 0
-            val ctx = appContext ?: return
-            Log.e(TAG, "watchdog: server presumed hung, force restarting")
-            ClientErrorJournal.record(
-                ErrorEvent(
-                    code = ErrorCodes.SUP_WATCHDOG_RESTART,
-                    subject = "watchdog",
-                    atElapsed = SystemClock.elapsedRealtime(),
-                    detail = "ping timeout x$WATCHDOG_FAILURE_THRESHOLD",
-                )
-            )
-            scope.launch {
-                CleanerClient.killServerProcess()
-                delay(backoffMillis(1))
-                recoverIfTargetRunning(ctx, LaunchReason.RECOVERY)
+            logcatDeadCount = 0
+        }
+        if (current.ping.sample(CleanerClient.PING_TIMEOUT_MS) != true) {
+            logcatDeadCount = 0
+            // 超时的 ping 可能仍在途。独立的状态事务成功足以否定整进程失联。
+            if (current.snapshot.sample(CleanerClient.PING_TIMEOUT_MS) != null) {
+                unresponsiveCount = 0
+                return
+            }
+            if (++unresponsiveCount >= WATCHDOG_FAILURE_THRESHOLD) {
+                unresponsiveCount = 0
+                requestRestart(current, "ping timeout")
             }
             return
         }
+        unresponsiveCount = 0
+        val exception = current.observer.sample(CleanerClient.PING_TIMEOUT_MS)
+        if (CleanerClient.connection !== current) return
+        logcatDeadCount = LogcatDeathPolicy.nextDeadCount(logcatDeadCount, exception)
+        if (LogcatDeathPolicy.shouldRestart(logcatDeadCount, WATCHDOG_FAILURE_THRESHOLD)) {
+            logcatDeadCount = 0
+            val confirmed = current.observer.sample(CleanerClient.PING_TIMEOUT_MS)
+            if (confirmed == LogcatDeathPolicy.EXCEPTION_OBSERVER_RECOVERY_REQUIRED) {
+                requestRestart(current, "observer exhausted")
+            }
+        }
+        val snapshot = current.snapshot.sample(CleanerClient.PING_TIMEOUT_MS) ?: return
+        if (current === CleanerClient.connection) pollStaleVersion(snapshot)
+    }
 
-        // 新增：进程活、功能死（logcat 观察器真死）监督。
-        // Binder ping 成功不代表观察器存活，必须轮询 serverException；
-        // 命中 2 复用同一 kill+recover 闭环，不另起恢复路径。
-        pollLogcatShutdown()
-        // 版本过期（Hook 住在 Zygote，更新后需重启手机）同样只在 App 不在
-        // 主界面时才需要通知，故在此后台轮询中检测，不依赖 UI 生命周期。
-        pollStaleVersion()
+    private fun requestRestart(current: CleanerClient.Connection, cause: String) {
+        val context = appContext ?: return
+        if (_state.value != ServerState.RUNNING || !ServiceBootStateStore.shouldRun() ||
+            current !== CleanerClient.connection) return
+        val token = current.token
+        if (token != null && !supervisor(context).restartIfCurrent(token, current.pid)) return
+        ClientErrorJournal.record(ErrorEvent(
+            code = ErrorCodes.SUP_WATCHDOG_RESTART, subject = "watchdog",
+            atElapsed = SystemClock.elapsedRealtime(), detail = cause,
+        ))
+        // 仅向采样到的 Binder 请求优雅退出。卡死时由其 supervisor 回收直接子进程。
+        scope.launch { runCatching { current.remote.exit() } }
     }
 
     /** 上次提示过的版本组合；null 表示当前不处于版本过期状态。 */
@@ -151,11 +157,10 @@ object ServerStateMachine {
      * 按版本组合去重：同一次不一致只提示一次，组合变化（又更新了 APK）再提示；
      * App 冷启动后记忆丢失会再次提示一次（既定行为）。
      */
-    private fun pollStaleVersion() {
+    private fun pollStaleVersion(orchestrated: OrchestratedRuntimeStatus) {
         val ctx = appContext ?: return
-        val orchestrated = runCatching { CleanerClient.getOrchestratedStatus() }.getOrNull()
-        val nativeMetrics = orchestrated?.fuseNativeHook?.metrics.orEmpty()
-        val controlMetrics = orchestrated?.controlPlane?.metrics.orEmpty()
+        val nativeMetrics = orchestrated.fuseNativeHook.metrics
+        val controlMetrics = orchestrated.controlPlane.metrics
         val fingerprint = VersionFingerprint(
             appRunning = BuildConfig.VERSION_CODE.toLong(),
             installed = CleanerClient.installedVersionCode(ctx),
@@ -186,33 +191,9 @@ object ServerStateMachine {
             .onFailure { Log.w(TAG, "show stale version notification failed", it) }
     }
 
-    private fun pollLogcatShutdown() {
-        val exception = runCatching { CleanerClient.getServerException() }.getOrNull()
-        logcatDeadCount = LogcatDeathPolicy.nextDeadCount(logcatDeadCount, exception)
-        if (!LogcatDeathPolicy.shouldRestart(logcatDeadCount, WATCHDOG_FAILURE_THRESHOLD)) return
-
-        logcatDeadCount = 0
-        val ctx = appContext ?: return
-        Log.e(TAG, "watchdog: logcat observer dead (serverException=2), force restarting")
-        ClientErrorJournal.record(
-            ErrorEvent(
-                code = ErrorCodes.SUP_WATCHDOG_RESTART,
-                subject = "watchdog-logcat",
-                atElapsed = SystemClock.elapsedRealtime(),
-                detail = "logcat shutdown x$WATCHDOG_FAILURE_THRESHOLD",
-            )
-        )
-        scope.launch {
-            CleanerClient.killServerProcess()
-            delay(backoffMillis(1))
-            recoverIfTargetRunning(ctx, LaunchReason.RECOVERY)
-        }
-    }
-
     val isServiceOpen: Boolean
         get() = _state.value == ServerState.RUNNING &&
                 ServiceBootStateStore.shouldRun() &&
-                runCatching { Shell.getShell().isRoot }.getOrDefault(false) &&
                 HooksBridgeProvider.isMediaProviderConnected()
 
     /**
@@ -222,138 +203,100 @@ object ServerStateMachine {
         get() = ServiceBootStateStore.isStopped() &&
                 ServiceBootStateStore.source == BootTargetSource.MANUAL
 
-    suspend fun start(source: StartSource, context: Context): Boolean = withContext(Dispatchers.IO) {
-        ServiceBootStateStore.ensureInitialized(context)
-        ServiceBootStateStore.setTarget(BootTargetState.RUNNING, source.toBootTargetSource())
-        crashCount = 0
-        logcatDeadCount = 0
+    private fun supervisor(context: Context) =
+        SupervisorFiles(context.createDeviceProtectedStorageContext().filesDir)
 
-        val token = launchGeneration.incrementAndGet()
-        _state.value = ServerState.STARTING
-        if (BuildConfig.DEBUG) Log.i(TAG, "start($source): token=$token")
-
-        val success = CleanerServerLauncher.launch(context, source.toLaunchReason()) {
-            isLaunchValid(token)
-        }
-        finishLaunch(token, success)
-    }
+    suspend fun start(source: StartSource, context: Context): Boolean =
+        coordinate(context, source.toLaunchReason(), source)
 
     suspend fun recoverIfTargetRunning(
         context: Context,
-        reason: LaunchReason = LaunchReason.RECOVERY
+        reason: LaunchReason = LaunchReason.RECOVERY,
+    ): Boolean = coordinate(context, reason, null)
+
+    private suspend fun coordinate(
+        context: Context, reason: LaunchReason, source: StartSource?,
     ): Boolean = withContext(Dispatchers.IO) {
         ServiceBootStateStore.ensureInitialized(context)
-        if (!ServiceBootStateStore.shouldRun()) {
-            synchronizeWithTarget()
-            return@withContext false
+        val app = context.applicationContext
+        val request = synchronized(lifecycle) {
+            if (source != null) {
+                ServiceBootStateStore.setTarget(BootTargetState.RUNNING, source.toBootTargetSource())
+                crashCount = 0
+            }
+            if (!ServiceBootStateStore.shouldRun()) return@withContext false
+            if (reason == LaunchReason.BOOT && ServiceBootStateStore.source != BootTargetSource.BOOT) {
+                return@withContext false
+            }
+            if (CleanerServerLauncher.isServerAlive()) {
+                _state.value = ServerState.RUNNING
+                return@withContext true
+            }
+            lifecycle.joinOrStart(
+                start = { _state.value = ServerState.STARTING },
+                run = { generation ->
+                    CleanerServerLauncher.launch(app, reason) { isLaunchValid(generation) }
+                },
+                finish = {
+                    val alive = ServiceBootStateStore.shouldRun() && CleanerServerLauncher.isServerAlive()
+                    _state.value = when {
+                        !ServiceBootStateStore.shouldRun() -> ServerState.STOPPED
+                        alive -> ServerState.RUNNING
+                        else -> ServerState.FAILED
+                    }
+                    if (_state.value == ServerState.FAILED) scheduleRecovery(app)
+                    alive
+                },
+            )
         }
-
-        if (CleanerServerLauncher.isServerAlive()) {
-            _state.value = ServerState.RUNNING
-            crashCount = 0
-            return@withContext true
-        }
-
-        if (_state.value == ServerState.STARTING) {
-            if (BuildConfig.DEBUG) Log.d(TAG, "recover($reason): already STARTING")
-            return@withContext false
-        }
-
-        val token = launchGeneration.incrementAndGet()
-        _state.value = ServerState.STARTING
-        if (BuildConfig.DEBUG) Log.i(TAG, "recover($reason): token=$token")
-
-        val success = CleanerServerLauncher.launch(context, reason) {
-            isLaunchValid(token)
-        }
-        finishLaunch(token, success)
+        request.await()
     }
 
     suspend fun stop(source: StopSource) = withContext(Dispatchers.IO) {
-        if (BuildConfig.DEBUG) Log.i(TAG, "stop($source) from state=${_state.value}")
-        launchGeneration.incrementAndGet()
-        ServiceBootStateStore.setTarget(BootTargetState.STOPPED, BootTargetSource.MANUAL)
-        crashCount = 0
-        _state.value = ServerState.STOPPED
-        CleanerServerLauncher.stopCurrentServer()
-    }
-
-    fun synchronizeWithTarget() {
-        val shouldRun = ServiceBootStateStore.shouldRun()
-        val alive = CleanerServerLauncher.isServerAlive()
-        when {
-            shouldRun && alive -> {
-                _state.value = ServerState.RUNNING
-                crashCount = 0
-            }
-            shouldRun -> {
-                if (_state.value == ServerState.RUNNING) {
-                    _state.value = ServerState.FAILED
-                }
-            }
-            else -> {
-                if (alive) {
-                    launchGeneration.incrementAndGet()
-                    CleanerClient.resetConnection()
-                    scope.launch {
-                        CleanerClient.killServerProcess()
-                    }
-                }
-                _state.value = ServerState.STOPPED
-                crashCount = 0
-            }
-        }
-    }
-
-    fun onBinderReceived() {
-        if (!ServiceBootStateStore.shouldRun()) {
-            Log.w(TAG, "onBinderReceived: target is ${ServiceBootStateStore.targetState}, rejecting binder")
-            launchGeneration.incrementAndGet()
-            _state.value = ServerState.STOPPED
+        val context = checkNotNull(appContext)
+        val previous = synchronized(lifecycle) {
+            Log.i(TAG, "stop($source)")
+            lifecycle.invalidate()
+            ServiceBootStateStore.setTarget(BootTargetState.STOPPED, BootTargetSource.MANUAL)
             crashCount = 0
-            CleanerClient.resetConnection()
-            scope.launch {
-                CleanerClient.killServerProcess()
-            }
-            return
+            _state.value = ServerState.STOPPED
+            if (CleanerServerLauncher.isOwnerUser) supervisor(context).revoke()
+            CleanerClient.detachCurrent()
         }
+        if (previous != null && CleanerServerLauncher.isOwnerUser) {
+            scope.launch { runCatching { previous.remote.exit() } }
+        }
+        Unit
+    }
 
-        if (BuildConfig.DEBUG) Log.i(TAG, "onBinderReceived: state=${_state.value} -> RUNNING")
+    fun onBinderReceived() = synchronized(lifecycle) {
+        if (!ServiceBootStateStore.shouldRun() || !CleanerServerLauncher.isServerAlive()) return
         _state.value = ServerState.RUNNING
-        crashCount = 0
-        // 新进程的观察器从尚未 AmStart 起步（serverException=3 豁免），旧计数失效。
-        logcatDeadCount = 0
+        lastConnectedAt = SystemClock.elapsedRealtime()
     }
 
-    fun onBinderDied() {
+    fun onBinderDied(): Unit = synchronized(lifecycle) {
+        if (CleanerClient.connection != null) return
         if (!ServiceBootStateStore.shouldRun()) {
-            if (BuildConfig.DEBUG) Log.d(TAG, "onBinderDied: target stopped, ignored")
             _state.value = ServerState.STOPPED
-            crashCount = 0
             return
         }
+        if (lifecycle.launching) return
+        if (SystemClock.elapsedRealtime() - lastConnectedAt >= 60_000L) crashCount = 0
+        _state.value = ServerState.FAILED
+        appContext?.let { scheduleRecovery(it) }
+    }
 
-        crashCount++
-        Log.w(TAG, "onBinderDied: crash #$crashCount, max=$MAX_RECOVERY_RETRIES")
-        if (crashCount > MAX_RECOVERY_RETRIES) {
-            _state.value = ServerState.FAILED
-            return
-        }
-
-        val ctx = appContext
-        if (ctx == null) {
-            Log.e(TAG, "onBinderDied: appContext null, cannot recover")
-            _state.value = ServerState.FAILED
-            return
-        }
-
-        // 注意：此处不得提前置 STARTING——recoverIfTargetRunning 会把
-        // STARTING 视为"已有恢复进行中"而自我放弃（历史缺陷：死亡后
-        // 永久卡在 STARTING、所有后续恢复被拒）。状态转换由恢复函数
-        // 通过 STARTING 去重检查后自行完成。
+    private fun scheduleRecovery(context: Context) {
+        if (!CleanerServerLauncher.isOwnerUser || ++crashCount > MAX_RECOVERY_RETRIES ||
+            CleanerServerLauncher.rootDeniedAtLaunch) return
+        val wait = backoffMillis(crashCount)
+        val previous = lifecycle.generation
         scope.launch {
-            delay(backoffMillis(crashCount))
-            recoverIfTargetRunning(ctx, LaunchReason.RECOVERY)
+            delay(wait)
+            if (isLaunchValid(previous) && !CleanerServerLauncher.isServerAlive()) {
+                recoverIfTargetRunning(context)
+            }
         }
     }
 
@@ -368,26 +311,8 @@ object ServerStateMachine {
         _state.value = if (ServiceBootStateStore.shouldRun()) ServerState.FAILED else ServerState.STOPPED
     }
 
-    private fun finishLaunch(token: Long, success: Boolean): Boolean {
-        if (!isLaunchValid(token)) {
-            if (BuildConfig.DEBUG) Log.i(TAG, "finishLaunch: token=$token invalid")
-            _state.value = ServerState.STOPPED
-            CleanerServerLauncher.stopCurrentServer()
-            return false
-        }
-
-        return if (success) {
-            _state.value = ServerState.RUNNING
-            crashCount = 0
-            true
-        } else {
-            _state.value = if (ServiceBootStateStore.shouldRun()) ServerState.FAILED else ServerState.STOPPED
-            false
-        }
-    }
-
     private fun isLaunchValid(token: Long): Boolean =
-        launchGeneration.get() == token && ServiceBootStateStore.shouldRun()
+        lifecycle.generation == token && ServiceBootStateStore.shouldRun()
 
     private fun backoffMillis(crash: Int): Long {
         val seconds = when {

@@ -16,6 +16,7 @@
 
 #undef LOG_TAG
 #define LOG_TAG "starter"
+#include "supervisor.h"
 
 #define perrorf(...) fprintf(stderr, __VA_ARGS__)
 
@@ -101,24 +102,62 @@ v_current = (uintptr_t) v + v_size - sizeof(char *); \
     }
 }
 
-static void start_server(const char *path, const char *main_class, const char *process_name) {
-    if (daemon(false, false) == 0) {
-        run_server(path, main_class, process_name);
-    } else {
-        report_failure("%s Can't create daemon\n", FAILURE_PREFIX);
-        exit(1);
-    }
+#define CONTROL "/data/user_de/0/" PACKAGE_NAME "/files/mc_supervisor"
+
+static bool legacy_server_present() {
+    static bool found;
+    found = false;
+    foreach_proc([](pid_t pid) {
+        if (found || pid == getpid()) return;
+        char path[64], name[sizeof(SERVER_NAME)]{};
+        snprintf(path, sizeof(path), "/proc/%d/cmdline", pid);
+        const int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return;
+        const auto n = read(fd, name, sizeof(name));
+        close(fd);
+        if (n == sizeof(name) && !memcmp(SERVER_NAME, name, sizeof(name))) {
+            LOGW("existing cleaner_server pid=%d, refusing duplicate", pid);
+            found = true;
+        }
+    });
+    return found;
 }
 
-static int check_selinux(const char *s, const char *t, const char *c, const char *p) {
-    int res = se::selinux_check_access(s, t, c, p, nullptr);
-#ifdef DEBUG
-    if (res != 0) {
-        fprintf(stderr, "info: selinux_check_access %s %s %s %s: %d\n", s, t, c, p, res);
-        fflush(stderr);
+// 父进程直到锁和 token 已经验证才向启动方报告成功。常驻进程不持有 shell 管道。
+static int start_supervisor(const char *apk, const char *token) {
+    int ready[2];
+    if (pipe2(ready, O_CLOEXEC)) return 1;
+    const pid_t pid = fork();
+    if (pid < 0) return 1;
+    if (pid > 0) {
+        close(ready[1]);
+        char ack;
+        const bool ok = TEMP_FAILURE_RETRY(read(ready[0], &ack, 1)) == 1 && ack == '1';
+        close(ready[0]);
+        if (!ok) report_failure("%s Supervisor did not acquire ownership\n", FAILURE_PREFIX);
+        return ok ? 0 : 1;
     }
-#endif
-    return res;
+    close(ready[0]);
+    if (setsid() < 0 || chdir("/") != 0) return 1;
+    const int lock = supervisor::acquire(CONTROL ".lock");
+    if (lock < 0) {
+        report_failure("%s Supervisor lock: %s\n", FAILURE_PREFIX, strerror(errno));
+        return 1;
+    }
+    const supervisor::Control control{CONTROL, CONTROL ".lock", CONTROL ".restart", token, lock};
+    if (!control.current() || legacy_server_present()) return 1;
+    const int null_fd = open("/dev/null", O_RDWR | O_CLOEXEC);
+    if (null_fd < 0) return 1;
+    for (int i = 0; i <= 2; ++i) {
+        if (dup2(null_fd, i) < 0) return 1;
+    }
+    if (null_fd > 2) close(null_fd);
+    if (TEMP_FAILURE_RETRY(write(ready[1], "1", 1)) != 1) return 1;
+    close(ready[1]);
+    prctl(PR_SET_NAME, "mc_supervisor");
+    return supervisor::run(control, apk, [](const char *path) {
+        run_server(path, SERVER_CLASS_PATH, SERVER_NAME);
+    });
 }
 
 static int switch_cgroup() {
@@ -141,14 +180,25 @@ static int switch_cgroup() {
     return -1;
 }
 
-char *context = nullptr;
-
 int main(int argc, char **argv) {
-    char *apk_path = nullptr;
-    for (int i = 0; i < argc; ++i) {
+    const char *apk_path = nullptr;
+    const char *control = nullptr;
+    char token[supervisor::token_size + 1]{};
+    for (int i = 1; i < argc; ++i) {
         if (strncmp(argv[i], "--apk=", 6) == 0) {
             apk_path = argv[i] + 6;
+        } else if (strncmp(argv[i], "--control=", 10) == 0) {
+            control = argv[i] + 10;
+        } else if (strncmp(argv[i], "--token=", 8) == 0 && supervisor::valid_token(argv[i] + 8)) {
+            memcpy(token, argv[i] + 8, supervisor::token_size);
+            memset(argv[i] + 8, 0, supervisor::token_size);
+        } else {
+            return 1;
         }
+    }
+    if (!apk_path || !control || strcmp(control, CONTROL) || !supervisor::valid_token(token)) {
+        report_failure("%s Invalid supervisor arguments\n", FAILURE_PREFIX);
+        return 1;
     }
 
     if (getuid() != 0) {
@@ -166,42 +216,10 @@ int main(int argc, char **argv) {
         switch_mnt_ns(1);
     }
 
-    /*
-    if (se::getcon(&context) == 0) {
-        int res = 0;
-
-        res |= check_selinux("u:r:untrusted_app:s0", context, "binder", "call");
-        res |= check_selinux("u:r:untrusted_app:s0", context, "binder", "transfer");
-
-        if (res != 0) {
-            perrorf("fatal: the su you are using does not allow app (u:r:untrusted_app:s0) to connect to su (%s) with binder.\n",
-                    context);
-            exit(1);
-        }
-        se::freecon(context);
-    }
-    */
-
-    foreach_proc([](pid_t pid) {
-        if (pid == getpid()) return;
-
-        char name[1024];
-        if (get_proc_name(pid, name, 1024) != 0) return;
-
-        if (strcmp(SERVER_NAME, name) != 0) return;
-
-        if (TEMP_FAILURE_RETRY(kill(pid, SIGKILL))) {
-            report_failure("%s Can't kill %d, please kill it manually or restart your phone.\n",
-                           FAILURE_PREFIX, pid);
-            exit(1);
-        }
-    });
-
     if (access(apk_path, R_OK) != 0) {
         report_failure("%s Can't access %s\n", FAILURE_PREFIX, apk_path);
         exit(1);
     }
 
-    start_server(apk_path, SERVER_CLASS_PATH, SERVER_NAME);
-    exit(0);
+    return start_supervisor(apk_path, token);
 }

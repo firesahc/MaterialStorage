@@ -56,20 +56,9 @@ class BinderProvider : ContentProvider() {
 
     private fun handleSendBinder(extras: Bundle) {
         val binder = extras.getBinder(EXTRA_BINDER)
-        Log.i("MC/Test", "handleSendBinder: currentPingBinder=${CleanerClient.pingBinder()}, hasBinder=${binder != null}")
-        if (BuildConfig.DEBUG) Log.i("CleanerTest", "handleSendBinder: pingBinder=${CleanerClient.pingBinder()}, binder=$binder")
-        ServerStateMachine.synchronizeWithTarget()
-        if (!ServiceBootStateStore.shouldRun()) {
-            if (binder != null) {
-                ServerStateMachine.onBinderReceived()
-            }
-            return
+        if (binder != null) {
+            CleanerClient.onBinderReceived(context!!, binder, extras, Binder.getCallingUid() == Process.ROOT_UID)
         }
-        if (CleanerClient.pingBinder()) return
-        if (binder == null) return
-        Log.i("MC/Test", "handleSendBinder: passing binder to CleanerClient")
-        CleanerClient.onBinderReceived(binder)
-        if (BuildConfig.DEBUG) Log.i("CleanerTest", "handleSendBinder: binder received successfully")
     }
 
     // no other provider methods

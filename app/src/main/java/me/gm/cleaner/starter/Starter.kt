@@ -34,8 +34,13 @@ object Starter {
         ZipFile(RuntimeLibUtils.getLibSourceDir(context.applicationInfo)).use { apk ->
             val entry = apk.getEntry(so) ?: throw NoSuchFileException(File(so))
             apk.getInputStream(entry).use { input ->
-                out.outputStream().use { output ->
-                    input.copyTo(output)
+                val tmp = File.createTempFile("starter-", ".tmp", out.parentFile)
+                try {
+                    tmp.outputStream().use { output -> input.copyTo(output) }
+                    check(tmp.setExecutable(true))
+                    Os.rename(tmp.path, out.path)
+                } finally {
+                    tmp.delete()
                 }
             }
             out.setExecutable(true)
@@ -50,7 +55,7 @@ object Starter {
             out.createNewFile()
         }
         val apkPath = context.applicationInfo.sourceDir
-        val script = "#!/system/bin/sh\nexec \"$starter\" --apk=\"$apkPath\"\n"
+        val script = "#!/system/bin/sh\nexec \"$starter\" --apk=\"$apkPath\" \"\$@\"\n"
         if (BuildConfig.DEBUG) Log.i("CleanerTest", "Starter.writeScript: apkPath=$apkPath, script=$script")
         out.writeText(script)
         out.setExecutable(true)
