@@ -1,6 +1,11 @@
 package me.gm.cleaner.runtime.mediaprovider.hook.bridge
 
+import android.os.DeadObjectException
+import android.os.SystemClock
 import android.util.Log
+import java.util.concurrent.Executors
+import me.gm.cleaner.core.common.err.ErrorCodes
+import me.gm.cleaner.runtime.mediaprovider.hook.policy.NativeHookStatus
 import me.gm.cleaner.core.storage.redirect.databus.DataBusProtocol
 import me.gm.cleaner.server.ICleanerServerCallback
 
@@ -50,12 +55,31 @@ object HookDataBusBridge {
         DataBusProtocol.SIGNAL_NATIVE_HOOK_STATUS_CHANGED,
     )
 
-    @Volatile
-    private var callback: ICleanerServerCallback? = null
+    private val events = HookEventDelivery<ICleanerServerCallback>(
+        now = SystemClock::elapsedRealtime,
+        isDead = { it is DeadObjectException },
+        executor = Executors.newSingleThreadExecutor { Thread(it, "CleanerEventReplay") },
+        write = { target, queue, content -> target.writeDataBusEvent(queue, content) },
+        signal = { target, queue ->
+            val name = when (queue) {
+                DataBusProtocol.EVENT_FILESYSTEM -> DataBusProtocol.SIGNAL_FILESYSTEM_EVENTS_CHANGED
+                DataBusProtocol.EVENT_REDIRECT_NOTICE -> DataBusProtocol.SIGNAL_REDIRECT_NOTICE_EVENTS_CHANGED
+                else -> error("Invalid event queue: $queue")
+            }
+            target.signalDataBus(name)
+        },
+        onFailure = { queue, reason ->
+            NativeHookStatus.recordHookError(
+                ErrorCodes.HOOK_JAVA_BUS_WRITE_FAILED,
+                "queue=$queue, reason=$reason",
+            )
+        },
+    )
+    private val callback get() = events.callback
 
-    fun setCallback(value: ICleanerServerCallback?) {
-        callback = value
-    }
+    fun setCallback(value: ICleanerServerCallback?) = events.attach(value)
+
+    internal fun eventMetrics() = events.metrics()
 
     internal fun readSnapshot(name: String): DataBusBridgeResult<String?> =
         reportUnavailable("readSnapshot:$name", callDataBusCallback(callback, "readSnapshot:$name") {
@@ -68,17 +92,10 @@ object HookDataBusBridge {
             it.getDataBusSignalTimestamp(name)
         })
 
-    /** 返回 -1 表示事件未被 server 确认写入；不改走共享目录写入。 */
-    fun writeEvent(queue: String, content: String): Long = when (
-        val result = reportUnavailable(
-            "writeEvent:$queue",
-            callDataBusCallback(callback, "writeEvent:$queue") {
-                it.writeDataBusEvent(queue, content)
-            },
-        )
-    ) {
-        is DataBusBridgeResult.Available -> result.value.takeIf { it >= 0L } ?: -1L
-        is DataBusBridgeResult.Unavailable -> -1L
+    /** 已确认提交才发信号；排队仅代表暂存，不能当作写入成功。 */
+    fun submitEvent(queue: String, content: String) {
+        require(queue == DataBusProtocol.EVENT_FILESYSTEM || queue == DataBusProtocol.EVENT_REDIRECT_NOTICE)
+        events.submit(queue, content)
     }
 
     fun writeLease(category: String, key: String, content: String): Boolean {

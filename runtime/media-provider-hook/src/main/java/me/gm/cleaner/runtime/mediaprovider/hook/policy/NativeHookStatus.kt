@@ -840,8 +840,7 @@ object NativeHookStatus {
      */
     fun recordHookError(code: String, detail: String?) {
         val entry = hookErrorCollector.record(code, detail) ?: return
-        // 先发布快照再打日志：发布路径自身已吞掉异常，不会阻断日志输出；
-        // 日志是"快照没发布成功"时的兜底可见性。
+        // 发布失败不会阻断后续日志，日志为快照未送达时的兜底。
         publishSnapshot()
         Log.w(
             HookErrorCollector.LOG_TAG,
@@ -871,6 +870,7 @@ object NativeHookStatus {
             put("hookVersionCode", HookRuntimeConfig.VERSION_CODE)
             put("createdAt", System.currentTimeMillis())
             put("publisher", "NativeHookStatus")
+            put("eventDelivery", JSONObject(HookDataBusBridge.eventMetrics()))
             put("mediaProvider", JSONObject().apply {
                 put("loaded", mediaProviderHookLoaded)
                 put("packageName", mediaProviderPackageName)

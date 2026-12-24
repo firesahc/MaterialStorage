@@ -618,10 +618,9 @@ public class FuseJavaGate {
     void dispatchFileSystemEvent(final String packageName, final String path, final int flags,
                                  final String methodName, final int uid) {
         Log.d("MC_REDIRECT", "[FuseJavaGate] dispatchFileSystemEvent pkg=" + packageName + " path=" + path + " flags=" + flags);
-        // 通过 DataBus 事件队列分发（异步，不影响主流程）。
+        // 正常路径由 Binder 确认入队，断线时由桥接层有界暂存。
         // 仅使用 DataBus 路径——不再通过 Binder 同步调用 onFileSystemEvent。
         // FileSystemEventConsumer 通过定时轮询 DataBus 消费事件。
-        // Server callback 不可用时不改写共享目录，由 Hook 健康快照记录写入失败。
         try {
             final var event = new JSONObject();
             event.put("schemaVersion", 1);
@@ -635,16 +634,8 @@ public class FuseJavaGate {
             event.put("policyGeneration", HookPolicyCache.INSTANCE.getRedirectPolicyGeneration());
             event.put("nativeMountPointsGeneration",
                     HookPolicyCache.INSTANCE.getNativeMountPointsGeneration());
-            final long seq = HookDataBusBridge.INSTANCE.writeEvent(
+            HookDataBusBridge.INSTANCE.submitEvent(
                     DataBusProtocol.EVENT_FILESYSTEM, event.toString());
-            if (seq < 0) {
-                recordDataBusWriteFailure("filesystem_event_write", "not_committed");
-                return;
-            }
-            // 数据面契约 6.4: 写事件后发 signal，消除消费者端 2s 轮询延迟
-            if (!HookDataBusBridge.INSTANCE.signal(DataBusProtocol.SIGNAL_FILESYSTEM_EVENTS_CHANGED)) {
-                recordDataBusWriteFailure("filesystem_event_signal", "not_confirmed");
-            }
         } catch (Exception e) {
             Log.e("MC_REDIRECT", "[FuseJavaGate] DataBus write failed", e);
             recordDataBusWriteFailure("filesystem_event_write", e.getClass().getSimpleName());

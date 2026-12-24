@@ -47,7 +47,7 @@ public final class QuerySessionCache {
         final var expiresAt = now + SESSION_TTL_MS;
         var shouldSignalLeases = false;
         var leaseWriteFailed = false;
-        var noticeWriteFailed = false;
+        String missingPath = null;
 
         synchronized (LOCK) {
             gcLocked(now);
@@ -72,7 +72,7 @@ public final class QuerySessionCache {
                         leaseWriteFailed = true;
                     }
                 } else if (HookPolicyCache.INSTANCE.getAggressivelyPromptForReadingMediaFiles()) {
-                    noticeWriteFailed = !emitMediaNotFound(packageName, path, true);
+                    missingPath = path;
                     break;
                 } else {
                     break;
@@ -80,12 +80,12 @@ public final class QuerySessionCache {
             }
         }
 
+        if (missingPath != null) {
+            emitMediaNotFound(packageName, missingPath, true);
+        }
         if (leaseWriteFailed) {
             Log.w(TAG, "one or more query session leases were not committed to DataBus");
             recordDataBusWriteFailure("query_session_lease_write", "not_committed");
-        }
-        if (noticeWriteFailed) {
-            recordDataBusWriteFailure("media_not_found_notice", "not_confirmed");
         }
         if (shouldSignalLeases &&
                 !HookDataBusBridge.INSTANCE.signal(DataBusProtocol.SIGNAL_QUERY_SESSION_LEASES_CHANGED)) {
@@ -100,8 +100,7 @@ public final class QuerySessionCache {
         }
 
         final var now = System.currentTimeMillis();
-        var eventFailed = false;
-        var consumed = false;
+        String missingPath = null;
         synchronized (LOCK) {
             gcLocked(now);
             final var entries = SESSIONS_BY_UID.get(uid);
@@ -118,19 +117,17 @@ public final class QuerySessionCache {
                 if (!shouldNotifyMediaNotFound(entry.packageName, entry.originalPath)) {
                     return false;
                 }
-                eventFailed = !emitMediaNotFound(entry.packageName, entry.originalPath, false);
+                missingPath = entry.originalPath;
                 iterator.remove();
                 if (entries.isEmpty()) {
                     SESSIONS_BY_UID.remove(uid);
                 }
-                consumed = true;
                 break;
             }
         }
-        if (eventFailed) {
-            recordDataBusWriteFailure("media_not_found_notice", "not_confirmed");
-        }
-        return consumed;
+        if (missingPath == null) return false;
+        emitMediaNotFound(packageName, missingPath, false);
+        return true;
     }
 
     private static void gcLocked(long now) {
@@ -186,7 +183,7 @@ public final class QuerySessionCache {
         return matcher.matches() && packageName.equals(matcher.group(3));
     }
 
-    private static boolean emitMediaNotFound(String packageName, String originalPath, boolean aggressive) {
+    private static void emitMediaNotFound(String packageName, String originalPath, boolean aggressive) {
         try {
             final var event = new JSONObject();
             event.put("schemaVersion", 1);
@@ -196,20 +193,11 @@ public final class QuerySessionCache {
             event.put("mountedPath", originalPath);
             event.put("type", "QUERY");
             event.put("reason", aggressive ? "MEDIA_NOT_FOUND_AGGRESSIVE" : "MEDIA_NOT_FOUND");
-            final var seq = HookDataBusBridge.INSTANCE.writeEvent(
+            HookDataBusBridge.INSTANCE.submitEvent(
                     DataBusProtocol.EVENT_REDIRECT_NOTICE, event.toString());
-            if (seq < 0) {
-                Log.w(TAG, "media-not-found notice was not committed to DataBus");
-                return false;
-            }
-            if (!HookDataBusBridge.INSTANCE.signal(DataBusProtocol.SIGNAL_REDIRECT_NOTICE_EVENTS_CHANGED)) {
-                Log.w(TAG, "media-not-found notice signal was not confirmed");
-                return false;
-            }
-            return true;
         } catch (Exception e) {
             Log.e(TAG, "emitMediaNotFound failed", e);
-            return false;
+            recordDataBusWriteFailure("media_not_found_notice", e.getClass().getSimpleName());
         }
     }
 

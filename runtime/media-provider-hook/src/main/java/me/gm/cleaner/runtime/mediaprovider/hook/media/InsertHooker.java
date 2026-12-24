@@ -286,7 +286,7 @@ public class InsertHooker extends AbstractGuardedHook {
 
     /**
      * 向 DataBus 写入重定向提示事件。
-     * 异步写入，不影响主流程。
+     * 服务端异步消费，断线补发由桥接层负责。
      */
     private static void emitRedirectNotice(String packageName, String originalPath,
                                            String mountedPath, String type) {
@@ -299,17 +299,8 @@ public class InsertHooker extends AbstractGuardedHook {
             event.put("mountedPath", mountedPath);
             event.put("type", type);
             event.put("reason", "REDIRECTED_TO_INTERNAL");
-            final var seq = HookDataBusBridge.INSTANCE.writeEvent(
+            HookDataBusBridge.INSTANCE.submitEvent(
                     DataBusProtocol.EVENT_REDIRECT_NOTICE, event.toString());
-            if (seq < 0) {
-                Log.w("MC_REDIRECT", "[InsertHooker] redirect notice was not committed to DataBus");
-                recordDataBusWriteFailure("redirect_notice_write", "not_committed");
-                return;
-            }
-            if (!HookDataBusBridge.INSTANCE.signal(DataBusProtocol.SIGNAL_REDIRECT_NOTICE_EVENTS_CHANGED)) {
-                Log.w("MC_REDIRECT", "[InsertHooker] redirect notice signal was not confirmed");
-                recordDataBusWriteFailure("redirect_notice_signal", "not_confirmed");
-            }
         } catch (Exception e) {
             Log.e("MC_REDIRECT", "[InsertHooker] DataBus write failed", e);
             recordDataBusWriteFailure("redirect_notice_write", e.getClass().getSimpleName());
