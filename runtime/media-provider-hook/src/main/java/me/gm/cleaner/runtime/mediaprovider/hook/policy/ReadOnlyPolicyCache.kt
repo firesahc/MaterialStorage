@@ -2,6 +2,9 @@ package me.gm.cleaner.runtime.mediaprovider.hook.policy
 
 import android.util.Log
 import me.gm.cleaner.core.common.err.ErrorCodes
+import me.gm.cleaner.core.storage.redirect.domain.MountPlanDeriver
+import me.gm.cleaner.core.storage.redirect.domain.OrderedRedirectInterpreter
+import me.gm.cleaner.core.storage.redirect.domain.RedirectRule
 import me.gm.cleaner.runtime.mediaprovider.hook.bridge.HookDataBusBridge
 import me.gm.cleaner.runtime.mediaprovider.hook.bridge.DataBusBridgeResult
 import org.json.JSONObject
@@ -26,12 +29,32 @@ internal class ReadOnlyPolicyCache {
     private val TAG = "ReadOnlyPolicyCache"
 
     // ── 按域分组的 copy-on-write holder ──
-    private data class ReadOnlyHolder(
+    internal data class ReadOnlyHolder(
         val data: Map<String, Set<String>> = emptyMap(),
         val generation: Long = 0L,
         val publisherEpoch: String = "",
         val revision: String = "",
-    )
+    ) {
+        fun isReadOnly(
+            packageName: String,
+            path: String,
+            redirects: List<RedirectRule> = emptyList(),
+        ): Boolean {
+            if (generation <= 0) return false
+            val paths = data[packageName] ?: return false
+            fun matches(candidate: String) =
+                ReadOnlyPathMatcher.matchesAny(paths, readOnlyPathAsOwner(candidate))
+
+            // 原路径自身也是可能的来源，不能仅凭另一个只读别名扩大限制。
+            if (!matches(path)) return false
+            if (redirects.isEmpty()) return true
+            val ordered = MountPlanDeriver.toOrderedRules(redirects.map { it.source to it.target })
+            // 已解析的文件只有在自身为解释终点时才可作为反向枚举起点。
+            if (OrderedRedirectInterpreter.interpret(path, ordered).derivedPath != path) return false
+            val aliases = OrderedRedirectInterpreter.deriveAliasClosure(path, ordered)
+            return aliases.complete && aliases.paths.all { it == path || matches(it) }
+        }
+    }
 
     @Volatile
     private var readOnly: ReadOnlyHolder = ReadOnlyHolder()
@@ -39,17 +62,12 @@ internal class ReadOnlyPolicyCache {
     val generation: Long
         get() = readOnly.generation
 
-    /**
-     * 检查指定路径是否在只读规则中。
-     *
-     * @param packageName 包名
-     * @param pathAsUser 按 userId=0 展开的路径
-     * @return true 如果路径命中只读规则
-     */
-    fun isReadOnly(packageName: String, pathAsUser: String): Boolean {
-        val readOnlyPaths = readOnly.data[packageName] ?: return false
-        return ReadOnlyPathMatcher.matchesAny(readOnlyPaths, pathAsUser)
-    }
+    /** 一次读取同一份不可变快照，代次与所有候选路径判定不会跨刷新混用。 */
+    fun isReadOnly(
+        packageName: String,
+        path: String,
+        redirects: List<RedirectRule> = emptyList(),
+    ): Boolean = readOnly.isReadOnly(packageName, path, redirects)
 
     /**
      * 获取只读规则的 generation，用于判断缓存是否存在。

@@ -552,16 +552,16 @@ object HookPolicyCache {
     // ReadOnly 查询
     // ═══════════════════════════════════════════════════════════
 
-    /**
-     * 检查指定路径是否在只读规则中。
-     *
-     * @param packageName 包名
-     * @param path 要检查的路径（已规范化）
-     * @param pathAsUser 按 userId=0 展开的路径
-     * @return true 如果路径命中只读规则
-     */
-    fun isReadOnly(packageName: String, pathAsUser: String): Boolean {
-        return readOnlyPolicyCache.isReadOnly(packageName, pathAsUser)
+    /** FUSE 和插入阶段直接提供应用可见路径。 */
+    fun isReadOnly(packageName: String, path: String): Boolean {
+        return readOnlyPolicyCache.isReadOnly(packageName, path)
+    }
+
+    /** MediaStore 已解析的文件按实际用户选择重定向规则，匹配只读规则时再归一化用户。 */
+    fun isReadOnlyForMediaFile(packageName: String, path: String): Boolean {
+        if (!isCanonicalAbsolutePath(path)) return false
+        val redirects = rule.data[packageName]?.get(extractUserIdFromPath(path)).orEmpty()
+        return readOnlyPolicyCache.isReadOnly(packageName, path, redirects)
     }
 
     /**
@@ -729,6 +729,13 @@ internal fun shouldAcceptSnapshot(
         return true
     }
     return newGeneration > currentGeneration
+}
+
+/** 保持旧 FUSE getPathAsUser(path, 0) 的匹配范围，仅替换数字用户段。 */
+internal fun readOnlyPathAsOwner(path: String): String {
+    val match = PATHS_HAVE_USER_ID.matcher(path)
+    if (!match.matches() || match.group(2) == "0") return path
+    return path.replaceRange(match.start(2), match.end(2), "0")
 }
 
 /** 从路径推断所属 userId（纯函数，可 JVM 单测）。 */
