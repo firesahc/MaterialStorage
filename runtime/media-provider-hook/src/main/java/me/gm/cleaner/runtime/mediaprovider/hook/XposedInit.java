@@ -43,7 +43,7 @@ public class XposedInit implements IXposedHookLoadPackage {
         // 冗余触发：父类 attachInfo（invoke-super 场景下可能拦不到，但覆盖面更广）
         hookBaseProviderAttachInfo(lpparam);
 
-        armBootstrapWatchdog();
+        armBootstrapWatchdog(lpparam);
     }
 
     private void hookMediaProviderClass(LoadPackageParam lpparam) {
@@ -64,6 +64,7 @@ public class XposedInit implements IXposedHookLoadPackage {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             final Context context = (Context) param.args[0];
+                            providerContext = new java.lang.ref.WeakReference<>(context);
                             final ProviderInfo providerInfo = (ProviderInfo) param.args[1];
                             final String authority =
                                     providerInfo == null ? null : providerInfo.authority;
@@ -131,6 +132,7 @@ public class XposedInit implements IXposedHookLoadPackage {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             final Context context = (Context) param.args[0];
+                            providerContext = new java.lang.ref.WeakReference<>(context);
                             final ProviderInfo providerInfo = (ProviderInfo) param.args[1];
                             final String authority =
                                     providerInfo == null ? null : providerInfo.authority;
@@ -156,15 +158,34 @@ public class XposedInit implements IXposedHookLoadPackage {
         }
     }
 
-    private void armBootstrapWatchdog() {
+    private volatile java.lang.ref.WeakReference<Context> providerContext = new java.lang.ref.WeakReference<>(null);
+
+    private void armBootstrapWatchdog(LoadPackageParam param) {
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             if (MediaProviderRuntime.isBootstrapped()) {
                 return;
             }
-            Log.e(TAG, "[XposedInit] WATCHDOG: MediaProvider bootstrap never ran within " +
-                    BOOTSTRAP_WATCHDOG_DELAY_MS + "ms. The Hook Binder will never be " +
-                    "registered, so MEDIA_PROVIDER_JAVA_HOOK stays UNAVAILABLE and the server " +
-                    "keeps trying to recover.");
+            String expected = null;
+            try {
+                Context context = providerContext.get();
+                if (context != null) {
+                    ProviderInfo info = context.getPackageManager()
+                            .resolveContentProvider(MediaStore.AUTHORITY, 0);
+                    if (info != null && param.packageName.equals(info.packageName)) {
+                        expected = info.processName;
+                    }
+                }
+            } catch (RuntimeException e) {
+                Log.w(TAG, "[XposedInit] cannot resolve media provider process", e);
+            }
+            String current = param.processName;
+            ProviderRole role = ProviderRole.resolve(expected, current);
+            if (role == ProviderRole.UNKNOWN) {
+                Log.w(TAG, "[XposedInit] bootstrap pending, provider role unknown: " + current);
+            } else if (role == ProviderRole.HOST) {
+                Log.e(TAG, "[XposedInit] WATCHDOG: MediaProvider bootstrap incomplete after "
+                        + BOOTSTRAP_WATCHDOG_DELAY_MS + "ms in " + current);
+            }
         }, BOOTSTRAP_WATCHDOG_DELAY_MS);
     }
 }
