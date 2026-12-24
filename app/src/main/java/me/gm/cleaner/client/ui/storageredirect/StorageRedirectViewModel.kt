@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import me.gm.cleaner.R
 import me.gm.cleaner.client.CleanerClient
+import me.gm.cleaner.client.ui.hasMountProblem
 import me.gm.cleaner.client.getSharedProcessPackages
 import me.gm.cleaner.client.getSharedUserIdPackages
 import me.gm.cleaner.core.config.ConfigSourceHealth
@@ -193,6 +194,7 @@ class StorageRedirectViewModel(private val application: Application, state: Save
     // Don't use "application" to support language setting.
     fun loadRunningStatusAsync(packageName: String, context: Context) =
         viewModelScope.async(Dispatchers.Default) {
+            hasMountException = false
             val packageStatus = CleanerClient.service?.getPackageStatus(
                 packageName, PackageStatus.GET_FROM_ALL_PROCESS
             ) ?: return@async
@@ -229,7 +231,9 @@ class StorageRedirectViewModel(private val application: Application, state: Save
                 if (pidFlag and PackageStatus.PID_FLAG_MKDIR_FAILED != 0) {
                     mkdirFailedPids += packageStatus.pids[index]
                 }
-                if (pidFlag and PackageStatus.PID_FLAG_UNKNOWN != 0) {
+                if (pidFlag and (PackageStatus.PID_FLAG_MOUNTED or PackageStatus.PID_FLAG_UNMANAGED) == 0 &&
+                    !hasMountProblem(pidFlag)
+                ) {
                     unknownPids += packageStatus.pids[index]
                 }
                 if (pidFlag and PackageStatus.PID_FLAG_MOUNT_FAILED != 0) {
@@ -252,8 +256,9 @@ class StorageRedirectViewModel(private val application: Application, state: Save
                 runningStatus += context.getString(R.string.storage_redirect_status_summary_suffix_mounted)
                 return@async
             }
-            hasMountException = true
-            val startUpUnawarePids = packageStatus.pids.toList() - startUpAwarePids
+            hasMountException = packageStatus.pidFlags.any(::hasMountProblem)
+            val startUpUnawarePids = packageStatus.pids.toList() - startUpAwarePids -
+                unknownPids.toSet() - unmanagedPids.toSet() - mountedPids.toSet()
             if (startUpUnawarePids.isNotEmpty()) {
                 runningStatus += context.resources.getQuantityString(
                     R.plurals.storage_redirect_status_summary_suffix_not_mounted,
@@ -280,10 +285,8 @@ class StorageRedirectViewModel(private val application: Application, state: Save
                 )
             }
             if (unknownPids.isNotEmpty()) {
-                runningStatus += context.resources.getQuantityString(
-                    R.plurals.storage_redirect_status_summary_suffix_not_mounted,
-                    unknownPids.size,
-                    context.getString(R.string.storage_redirect_status_not_mounted_unknown),
+                runningStatus += context.getString(
+                    R.string.storage_redirect_status_not_mounted_unknown,
                     unknownPids.joinToString(context.getString(R.string.delimiter))
                 )
             }
@@ -318,16 +321,16 @@ class StorageRedirectViewModel(private val application: Application, state: Save
                 )
             }
             if (unmanagedPids.isNotEmpty()) {
-                runningStatus += context.resources.getQuantityString(
-                    R.plurals.storage_redirect_status_summary_suffix_not_mounted,
-                    unmanagedPids.size,
-                    context.getString(R.string.storage_redirect_status_not_mounted_unmanaged),
+                runningStatus += context.getString(
+                    R.string.storage_redirect_status_not_mounted_unmanaged,
                     unmanagedPids.joinToString(context.getString(R.string.delimiter))
                 )
             }
-            runningStatus += context.getString(
-                R.string.storage_redirect_status_summary_troubleshoot_mount_exception
-            )
+            if (hasMountException) {
+                runningStatus += context.getString(
+                    R.string.storage_redirect_status_summary_troubleshoot_mount_exception
+                )
+            }
         }
 
     var sharedUserIdPackages: List<PackageInfo>? = null

@@ -167,45 +167,7 @@ class AppListLoader(
     private fun parseMountState(packageStatus: PackageStatus?, statusUnknown: Boolean): Int {
         if (statusUnknown) return AppListModel.STATE_UNKNOWN
         packageStatus ?: return AppListModel.STATE_UNMOUNTED
-        val mountedPids = mutableListOf<Int>()
-        val unknownPids = mutableListOf<Int>()
-        var managedCount = 0
-        packageStatus.pidFlags.forEachIndexed { index, pidFlag ->
-            // UNMANAGED 不进分母；其余终态互斥，MOUNT_FAILED 等为正交证据不影响分类。
-            if (pidFlag and PackageStatus.PID_FLAG_UNMANAGED != 0) return@forEachIndexed
-            managedCount++
-            if (pidFlag and PackageStatus.PID_FLAG_MOUNTED != 0) {
-                mountedPids += packageStatus.pids[index]
-            } else if (pidFlag and PackageStatus.PID_FLAG_UNKNOWN != 0) {
-                unknownPids += packageStatus.pids[index]
-            } else if (pidFlag and (
-                    PackageStatus.PID_FLAG_PARTIALLY_MOUNTED or
-                        PackageStatus.PID_FLAG_NOT_MOUNTED or
-                        PackageStatus.PID_FLAG_DELETED or
-                        PackageStatus.PID_FLAG_OVERRIDE
-                    ) == 0
-            ) {
-                // 无终态位（含旧版本 0 盲区）：证据不足，按 UNKNOWN 处理，不判未挂载。
-                unknownPids += packageStatus.pids[index]
-            }
-        }
-        if (managedCount == 0) {
-            // 空列表保持旧语义 UNMOUNTED；存在进程但全部 UNMANAGED 则无法验证，判 UNKNOWN。
-            return if (packageStatus.pids.isNotEmpty()) {
-                AppListModel.STATE_UNKNOWN
-            } else {
-                AppListModel.STATE_UNMOUNTED
-            }
-        }
-        return if (managedCount == mountedPids.size) {
-            AppListModel.STATE_MOUNTED
-        } else if (unknownPids.isNotEmpty()) {
-            AppListModel.STATE_UNKNOWN
-        } else if (mountedPids.isNotEmpty()) {
-            AppListModel.STATE_MOUNT_EXCEPTION
-        } else {
-            AppListModel.STATE_UNMOUNTED
-        }
+        return aggregateMountState(packageStatus.pidFlags)
     }
 
     suspend fun updateRuleCount(
@@ -226,5 +188,32 @@ class AppListLoader(
     private companion object {
         const val TAG = "MC/AppList"
         const val ICON_PRELOAD_BUDGET_MS = 400L
+    }
+}
+
+/** 旧版没有终态位的记录与 UNKNOWN 一样，不能据此要求用户重新挂载。 */
+internal fun hasMountProblem(flag: Int): Boolean =
+    flag and (PackageStatus.PID_FLAG_UNMANAGED or PackageStatus.PID_FLAG_UNKNOWN or
+        PackageStatus.PID_FLAG_MOUNTED) == 0 &&
+        flag and (PackageStatus.PID_FLAG_PARTIALLY_MOUNTED or PackageStatus.PID_FLAG_NOT_MOUNTED or
+            PackageStatus.PID_FLAG_DELETED or PackageStatus.PID_FLAG_OVERRIDE) != 0
+
+internal fun aggregateMountState(flags: IntArray): Int {
+    if (flags.isEmpty()) return AppListModel.STATE_UNMOUNTED
+    var mounted = false
+    var problem = false
+    for (flag in flags) {
+        when {
+            flag and PackageStatus.PID_FLAG_UNMANAGED != 0 -> continue
+            flag and PackageStatus.PID_FLAG_MOUNTED != 0 -> mounted = true
+            hasMountProblem(flag) -> problem = true
+            else -> return AppListModel.STATE_UNKNOWN
+        }
+    }
+    return when {
+        mounted && problem -> AppListModel.STATE_MOUNT_EXCEPTION
+        mounted -> AppListModel.STATE_MOUNTED
+        problem -> AppListModel.STATE_UNMOUNTED
+        else -> AppListModel.STATE_UNKNOWN
     }
 }
