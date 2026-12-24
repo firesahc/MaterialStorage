@@ -311,17 +311,26 @@ class StorageRedirectFragment : BaseFragment() {
             }
             if (preferenceChanged) {
                 val rules = viewModel.mountRules
-                val inaccessibleReadOnlyPaths = viewModel.readOnlyPaths.filter { path ->
-                    RedirectReachabilityAnalyzer.accessiblePlaces(rules, path).isEmpty()
+                val inaccessible = mutableListOf<String>()
+                val unverified = mutableListOf<String>()
+                for (path in viewModel.readOnlyPaths) {
+                    val result = RedirectReachabilityAnalyzer.accessiblePlaces(rules, path)
+                    if (result.paths.isNotEmpty()) continue
+                    if (result.complete) inaccessible += path else unverified += path
                 }
-                if (inaccessibleReadOnlyPaths.isNotEmpty()) {
+                if (inaccessible.isNotEmpty() || unverified.isNotEmpty()) {
+                    val warning = buildList {
+                        if (unverified.isNotEmpty()) add(getString(
+                            R.string.storage_redirect_read_only_paths_unverified,
+                            unverified.joinToString("\n")
+                        ))
+                        if (inaccessible.isNotEmpty()) add(getString(
+                            R.string.storage_redirect_read_only_paths_inaccessible,
+                            inaccessible.joinToString("\n")
+                        ))
+                    }.joinToString("\n\n")
                     ConfirmationDialog
-                        .newInstance(
-                            getString(
-                                R.string.storage_redirect_read_only_paths_inaccessible,
-                                inaccessibleReadOnlyPaths.joinToString("\n")
-                            )
-                        )
+                        .newInstance(warning)
                         .apply {
                             addOnPositiveButtonClickListener {
                                 onNavigateUp(SAVE_AND_REMOUNT_AND_EXIT)

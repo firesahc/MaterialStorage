@@ -81,59 +81,17 @@ class RedirectReachabilityAnalyzerTest {
             "/other/file.txt",
         ),
     )
-    private val accessible = listOf(
-        listOf(
-            listOf("/visible/DCIM/a.jpg"),
-            listOf("/visible/DCIM2/a.jpg"),
-            listOf("/visible/A/file.txt"),
-            listOf("/real/A/file.txt"),
-            listOf("/sdcard/file.txt"),
-            listOf("/other/file.txt"),
-        ),
-        listOf(
-            listOf("/visible/DCIM/a.jpg"),
-            listOf("/visible/DCIM2/a.jpg"),
-            listOf("/visible/A/file.txt"),
-            listOf("/real/A/file.txt"),
-            listOf("/sdcard/file.txt"),
-            listOf("/other/file.txt"),
-        ),
-        listOf(
-            listOf("/visible/DCIM/a.jpg"),
-            listOf("/visible/DCIM2/a.jpg"),
-            listOf("/visible/A/file.txt"),
-            listOf("/real/A/file.txt"),
-            listOf("/sdcard/file.txt"),
-            listOf("/other/file.txt"),
-        ),
-        listOf(
-            listOf("/visible/DCIM/a.jpg"),
-            listOf("/visible/DCIM2/a.jpg"),
-            listOf("/visible/A/file.txt"),
-            listOf("/real/A/file.txt"),
-            listOf("/sdcard/file.txt"),
-            listOf("/other/file.txt"),
-        ),
-        listOf(
-            listOf("/visible/DCIM/a.jpg"),
-            listOf("/visible/DCIM2/a.jpg"),
-            listOf("/visible/A/file.txt"),
-            listOf("/real/A/file.txt"),
-            listOf("/sdcard/file.txt"),
-            listOf("/other/file.txt"),
-        ),
-        listOf(
-            listOf("/visible/DCIM/a.jpg"),
-            listOf("/visible/DCIM2/a.jpg"),
-            listOf("/visible/A/file.txt"),
-            listOf("/real/A/file.txt"),
-            listOf("/sdcard/file.txt"),
-            listOf("/other/file.txt"),
-        ),
+    // 除这些反向映射和遮蔽外，语料中的其他路径只能由自身访问。
+    private val accessible = mapOf(
+        (1 to 0) to emptyList<String>(),
+        (2 to 2) to emptyList(),
+        (3 to 2) to emptyList(),
+        (3 to 3) to listOf("/real/A/file.txt", "/visible/A/file.txt"),
+        (5 to 4) to emptyList(),
     )
 
     @Test
-    fun `外迁前后行为一致`() {
+    fun `界面正反向解析与规则遮蔽一致`() {
         corpora.forEachIndexed { ci, rules ->
             assertEquals("corpus=$ci redundant", redundant[ci], RedirectReachabilityAnalyzer.redundantIndices(rules))
             paths.forEachIndexed { pi, path ->
@@ -144,11 +102,59 @@ class RedirectReachabilityAnalyzerTest {
                 )
                 assertEquals(
                     "corpus=$ci path=$path accessible",
-                    accessible[ci][pi],
-                    RedirectReachabilityAnalyzer.accessiblePlaces(rules, path),
+                    accessible[ci to pi] ?: listOf(path),
+                    RedirectReachabilityAnalyzer.accessiblePlaces(rules, path).paths,
                 )
             }
         }
+    }
+
+    @Test
+    fun `测试存储根目录时不截取更长的源目录且能正确反推其后代`() {
+        val root = "/storage/emulated/0"
+        val data = "$root/Android/data/com.jingdong.app.mall"
+        val cache = "$data/cache"
+        val rules = listOf(cache to root, data to data)
+        val analyzer = RedirectReachabilityAnalyzer
+        assertEquals(cache, analyzer.mountedPath(rules, root))
+        assertEquals(emptyList<String>(), analyzer.accessiblePlaces(rules, root).paths)
+        assertEquals(listOf(cache, root), analyzer.accessiblePlaces(rules, cache).paths)
+        assertEquals(listOf("$cache/x", "$root/x"), analyzer.accessiblePlaces(rules, "$cache/x").paths)
+        assertEquals(listOf("${cache}2"), analyzer.accessiblePlaces(rules, "${cache}2").paths)
+    }
+
+    @Test
+    fun `链式反推完整验证原路径与每个候选并尊重后置遮蔽`() {
+        val rules = listOf("/mid" to "/v", "/real" to "/mid")
+        fun places(extra: Pair<String, String>) =
+            RedirectReachabilityAnalyzer.accessiblePlaces(rules + extra, "/real/x").paths
+        assertEquals(listOf("/real/x", "/mid/x", "/v/x"), places("/real" to "/mid"))
+        assertEquals(listOf("/real/x", "/mid/x"), places("/other" to "/v"))
+        assertEquals(listOf("/real/x", "/mid/x"), places("/v" to "/v"))
+        assertEquals(
+            listOf("/mid/x", "/v/x"),
+            RedirectReachabilityAnalyzer.accessiblePlaces(
+                listOf("/hidden" to "/real") + rules, "/real/x"
+            ).paths
+        )
+    }
+
+    @Test
+    fun `截断后未发现已验证候选不代表不可达`() {
+        val rules = List(256) { "/real" to "/v/$it" } + ("/hidden" to "/real") + ("/blocked" to "/v")
+        val result = RedirectReachabilityAnalyzer.accessiblePlaces(rules, "/real")
+        assertEquals(false, result.complete)
+        assertEquals(emptyList<String>(), result.paths)
+    }
+
+    @Test
+    fun `向导保留直接屏蔽标记和精确别名且查询源目录上级不会越界`() {
+        val analyzer = RedirectReachabilityAnalyzer
+        val root = "/storage/emulated/0"
+        val rules = listOf("$root/cache" to root)
+        assertEquals(listOf("$root/private"), analyzer.wizardMarkerTargets(rules, "$root/private"))
+        assertEquals(listOf("$root/cache", root), analyzer.wizardMarkerTargets(rules, "$root/cache"))
+        assertEquals(emptyList<String>(), analyzer.wizardMarkerTargets(rules, root))
     }
 
     @Test
@@ -198,6 +204,7 @@ class RedirectReachabilityAnalyzerTest {
                 path,
             )
             assertEquals(path, expected)
+            assertEquals(listOf(path), RedirectReachabilityAnalyzer.accessiblePlaces(rules, path).paths)
             assertEquals(
                 "dirty-path=$path",
                 expected,

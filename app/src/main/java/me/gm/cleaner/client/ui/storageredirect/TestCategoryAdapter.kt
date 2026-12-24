@@ -64,11 +64,15 @@ class TestCategoryAdapter(
                 }
             }
 
-            val accessiblePlaces = RedirectReachabilityAnalyzer.accessiblePlaces(rules, testPath)
-            binding.resultAccessiblePlaces.text = if (accessiblePlaces.isEmpty()) {
-                fragment.getString(R.string.storage_redirect_test_result_inaccessible)
+            val result = RedirectReachabilityAnalyzer.accessiblePlaces(rules, testPath)
+            binding.resultAccessiblePlaces.onFocusChangeListener = null
+            binding.resultAccessiblePlaces.text = if (result.paths.isEmpty()) {
+                fragment.getString(
+                    if (result.complete) R.string.storage_redirect_test_result_inaccessible
+                    else R.string.storage_redirect_test_result_incomplete
+                )
             } else {
-                val accessiblePlacesFormat = accessiblePlaces.listFormat(
+                val accessiblePlacesFormat = result.paths.listFormat(
                     fragment.getString(R.string.delimiter)
                 )
                 binding.resultAccessiblePlaces.setOnFocusChangeListener { _, _ ->
@@ -81,7 +85,9 @@ class TestCategoryAdapter(
                     }
                 }
                 fragment.getString(
-                    R.string.storage_redirect_test_result_accessible_places, accessiblePlacesFormat
+                    if (result.complete) R.string.storage_redirect_test_result_accessible_places
+                    else R.string.storage_redirect_test_result_partial,
+                    accessiblePlacesFormat
                 )
             }
         }

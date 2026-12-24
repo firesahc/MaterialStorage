@@ -491,7 +491,7 @@ class MountWizard(private val packageInfo: PackageInfo) {
         if (answers.q4) {
             val previousRules = rules.toList()
             answers.inaccessiblePlaces().forEach { dir ->
-                RedirectReachabilityAnalyzer.accessiblePlaces(previousRules, dir).forEach { accessiblePlace ->
+                RedirectReachabilityAnalyzer.wizardMarkerTargets(previousRules, dir).forEach { accessiblePlace ->
                     rules += RedirectReachabilityAnalyzer.mountedPath(
                         listOf(inaccessibleMarker), accessiblePlace
                     ) to accessiblePlace

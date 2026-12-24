@@ -7,9 +7,7 @@ import me.gm.cleaner.core.storage.redirect.domain.RedirectRule
 /**
  * 向导/界面可达性分析：无意义规则标灰与可达路径预览。
  *
- * P8 外迁：原 `MountRules.meaninglessRulesIndices/getAccessiblePlaces` 的逐字
- * 搬运，语义不变。运行时挂载/Hook/推导已改走规范解释器，不再经过这里；
- * 本对象仅服务界面展示，展示分析复用领域解释器。
+ * 正向解析和反向候选验证均复用运行时解释器。标灰探针不能证明反向路径是否可达。
  */
 object RedirectReachabilityAnalyzer {
 
@@ -61,35 +59,63 @@ object RedirectReachabilityAnalyzer {
         return indices
     }
 
-    fun accessiblePlaces(rules: List<Pair<String, String>>, path: String): List<String> {
+    data class Reachability(val paths: List<String>, val complete: Boolean)
+
+    private const val MAX_CANDIDATES = 256
+
+    /** 返回能访问到实际 [path] 的应用可见路径。截断时只保留已经正向验证的结果。 */
+    fun accessiblePlaces(rules: List<Pair<String, String>>, path: String): Reachability {
+        if (!OrderedRedirectInterpreter.isCanonicalAbsolutePath(path)) {
+            return Reachability(listOf(path), complete = true)
+        }
+        val ordered = MountPlanDeriver.toOrderedRules(rules)
+        // 每条规则只可能正向执行一次。逆序还原时保留跳过规则的分支，
+        // 只展开本轮开始时已有的候选，链中的中间路径不要求本身可见。
+        val candidates = linkedSetOf(path)
+        var complete = true
+        expansion@ for (rule in ordered.asReversed()) {
+            if (rule.source == rule.target) continue
+            for (current in candidates.toList()) {
+                if (current != rule.source && !isStrictSubPath(current, rule.source)) continue
+                val candidate = rule.target + current.substring(rule.source.length)
+                if (!OrderedRedirectInterpreter.isCanonicalAbsolutePath(candidate)) continue
+                if (candidate in candidates) continue
+                if (candidates.size == MAX_CANDIDATES) {
+                    complete = false
+                    break@expansion
+                }
+                candidates += candidate
+            }
+        }
+        // 原路径也必须校验，后置覆盖、PRESERVE 和链式映射均按完整规则求值。
+        return Reachability(candidates.filter {
+            OrderedRedirectInterpreter.interpret(it, ordered).derivedPath == path
+        }, complete)
+    }
+
+    /**
+     * q4 生成的屏蔽标记会被 retrodictAnswers 用于还原向导答案。
+     * 保持原有直接标记和精确源目录别名，不将展示用的截断候选写入用户规则。
+     */
+    internal fun wizardMarkerTargets(rules: List<Pair<String, String>>, path: String): List<String> {
         val effective = rules.toMutableList().apply {
             redundantIndices(rules).asReversed().forEach { index ->
                 removeAt(index)
             }
         }
         val paths = mutableListOf<String>()
-        if (effective.unzip().second.none { startsWithPath(it, path) }) {
+        if (effective.none { (_, target) -> target == path || isStrictSubPath(target, path) }) {
             paths += path
         }
         for (i in effective.indices) {
             val (source, target) = effective[i]
-            if (startsWithPath(source, path)) {
-                val maybeAccessiblePath = target + path.substring(source.length)
-                if (maybeAccessiblePath ==
-                    mountedPath(effective.subList(i + 1, effective.size), maybeAccessiblePath)
-                ) {
-                    if (maybeAccessiblePath !in paths) {
-                        paths += maybeAccessiblePath
-                    }
-                }
+            if (source == path && target !in paths &&
+                target == mountedPath(effective.subList(i + 1, effective.size), target)
+            ) {
+                paths += target
             }
         }
         return paths
     }
 
-    private fun startsWithPath(path: String, prefix: String): Boolean =
-        path == prefix || path.startsWith(ensureTrailingSeparator(prefix))
-
-    private fun ensureTrailingSeparator(path: String): String =
-        if (path.endsWith('/')) path else "$path/"
 }

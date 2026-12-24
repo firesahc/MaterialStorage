@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="storage_redirect_test_result_incomplete">候选路径过多，暂时无法确认该路径是否可访问。</string>
+    <string name="storage_redirect_test_result_partial">仅检查了部分候选路径。应用可通过 %s 访问该路径。</string>
+    <string name="storage_redirect_read_only_paths_unverified">候选路径过多，无法确认应用能否访问以下只读路径。\n%s</string>
+</resources>
