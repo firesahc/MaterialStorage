@@ -41,6 +41,12 @@ abstract class BaseParceledListSlice<T> implements Parcelable {
     private static String TAG = "ParceledListSlice";
     private static final int MAX_IPC_SIZE = 64 * 1024;
     private final List<T> mList;
+    private boolean mComplete = true;
+
+    public boolean isComplete() {
+        return mComplete;
+    }
+
     private int mInlineCountLimit = Integer.MAX_VALUE;
 
     public BaseParceledListSlice(List<T> list) {
@@ -83,19 +89,29 @@ abstract class BaseParceledListSlice<T> implements Parcelable {
             Parcel reply = Parcel.obtain();
             data.writeInt(i);
             try {
-                retriever.transact(IBinder.FIRST_CALL_TRANSACTION, data, reply, 0);
+                if (!retriever.transact(IBinder.FIRST_CALL_TRANSACTION, data, reply, 0)) {
+                    mComplete = false;
+                    return;
+                }
+                final int start = i;
+                while (i < N && reply.readInt() != 0) {
+                    final T parcelable = readCreator(creator, reply, loader);
+                    verifySameType(listElementClass, parcelable.getClass());
+                    mList.add(parcelable);
+                    i++;
+                }
+                if (i == start) {
+                    mComplete = false;
+                    return;
+                }
             } catch (RemoteException e) {
                 Log.w(TAG, "Failure retrieving array; only received " + i + " of " + N, e);
+                mComplete = false;
                 return;
+            } finally {
+                data.recycle();
+                reply.recycle();
             }
-            while (i < N && reply.readInt() != 0) {
-                final T parcelable = readCreator(creator, reply, loader);
-                verifySameType(listElementClass, parcelable.getClass());
-                mList.add(parcelable);
-                i++;
-            }
-            reply.recycle();
-            data.recycle();
         }
     }
 

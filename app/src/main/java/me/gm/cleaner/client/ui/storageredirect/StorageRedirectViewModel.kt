@@ -24,8 +24,7 @@ import kotlinx.coroutines.launch
 import me.gm.cleaner.R
 import me.gm.cleaner.client.CleanerClient
 import me.gm.cleaner.client.ui.hasMountProblem
-import me.gm.cleaner.client.getSharedProcessPackages
-import me.gm.cleaner.client.getSharedUserIdPackages
+import me.gm.cleaner.client.PackageAssociations
 import me.gm.cleaner.core.config.ConfigSourceHealth
 import me.gm.cleaner.core.config.ConfiguredPolicyStoreProvider
 import me.gm.cleaner.core.config.PolicyStoreFailureKind
@@ -164,6 +163,13 @@ class StorageRedirectViewModel(private val application: Application, state: Save
     private val _hintsFlow: MutableStateFlow<MutableList<Pair<Int, String>>> =
         MutableStateFlow(mutableListOf())
     val hintsLiveData: LiveData<MutableList<Pair<Int, String>>> = _hintsFlow.asLiveData()
+    private var associationHints = emptyList<Pair<Int, String>>()
+
+    fun replaceAssociationHints(hints: List<Pair<Int, String>>) {
+        _hintsFlow.value = (_hintsFlow.value - associationHints.toSet() + hints).toMutableList()
+        associationHints = hints
+    }
+
     fun addHint(level: Int, hint: String) {
         val list = _hintsFlow.value.toMutableList().apply {
             add(level to hint)
@@ -333,49 +339,10 @@ class StorageRedirectViewModel(private val application: Application, state: Save
             }
         }
 
-    var sharedUserIdPackages: List<PackageInfo>? = null
-        private set
-
-    fun loadSharedUserIdPackagesAsync(packageInfo: PackageInfo) =
-        viewModelScope.async(Dispatchers.Default) {
-            sharedUserIdPackages = getSharedUserIdPackages(packageInfo)
-        }
-
-    var sharedProcessPackages: List<PackageInfo>? = null
-        private set
-
-    fun loadSharedProcessPackagesAsync(packageInfo: PackageInfo) =
-        viewModelScope.async(Dispatchers.Default) {
-            sharedProcessPackages = getSharedProcessPackages(packageInfo)
-        }
-
-    suspend fun ensureSharedPackagesLoaded(packageInfo: PackageInfo) {
-        if (sharedUserIdPackages == null) {
-            loadSharedUserIdPackagesAsync(packageInfo).await()
-        }
-        if (sharedUserIdPackages.isNullOrEmpty()) {
-            sharedUserIdPackages = listOf(packageInfo)
-        }
-
-        if (sharedProcessPackages == null) {
-            loadSharedProcessPackagesAsync(packageInfo).await()
-        }
-        if (sharedProcessPackages.isNullOrEmpty()) {
-            sharedProcessPackages = listOf(packageInfo)
-        }
-    }
-
-    fun sharedProcessPackageNamesOrSelf(packageInfo: PackageInfo): List<String> =
-        sharedProcessPackages
-            ?.map { it.packageName }
-            ?.takeIf { it.isNotEmpty() }
-            ?: listOf(packageInfo.packageName)
-
-    private fun sharedUserIdPackageNamesOrSelf(packageInfo: PackageInfo): List<String> =
-        sharedUserIdPackages
-            ?.map { it.packageName }
-            ?.takeIf { it.isNotEmpty() }
-            ?: listOf(packageInfo.packageName)
+    internal val associationLiveData = MutableLiveData<PackageAssociations>()
+    internal var associations: PackageAssociations?
+        get() = associationLiveData.value
+        set(value) { associationLiveData.value = value }
 
     // RULES
     private val _mountRulesLiveData: MutableLiveData<DiffArrayList<Pair<String?, String?>>> =
@@ -414,7 +381,7 @@ class StorageRedirectViewModel(private val application: Application, state: Save
 
     fun configuredMountRules(): List<Pair<String, String>> = loadedMountRules
 
-    fun writeMountRules(packageInfo: PackageInfo): PolicyStoreResult {
+    fun writeMountRules(packageNames: List<String>): PolicyStoreResult {
         if (!hasUnsavedMountRules()) {
             return PolicyStoreResult(
                 success = true,
@@ -422,7 +389,6 @@ class StorageRedirectViewModel(private val application: Application, state: Save
                 revision = loadedRedirectRevision,
             )
         }
-        val packageNames = sharedProcessPackageNamesOrSelf(packageInfo)
         val result = ConfiguredPolicyStoreProvider.instance.updateRedirect(loadedRedirectRevision) {
             it.replaceRedirectRules(mountRules, packageNames)
         }
@@ -471,7 +437,7 @@ class StorageRedirectViewModel(private val application: Application, state: Save
         _readOnlyPathsLiveData.value = _readOnlyPathsLiveData.value!!.also { action(it) }
     }
 
-    fun writeReadOnlyPaths(packageInfo: PackageInfo): PolicyStoreResult {
+    fun writeReadOnlyPaths(packageNames: List<String>): PolicyStoreResult {
         if (!hasUnsavedReadOnlyPaths()) {
             return PolicyStoreResult(
                 success = true,
@@ -479,7 +445,6 @@ class StorageRedirectViewModel(private val application: Application, state: Save
                 revision = loadedReadOnlyRevision,
             )
         }
-        val packageNames = sharedUserIdPackageNamesOrSelf(packageInfo)
         val result = ConfiguredPolicyStoreProvider.instance.updateReadOnly(loadedReadOnlyRevision) {
             it.replaceReadOnlyRules(readOnlyPaths, packageNames)
         }

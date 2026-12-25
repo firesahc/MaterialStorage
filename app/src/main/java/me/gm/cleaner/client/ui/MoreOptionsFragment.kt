@@ -33,6 +33,7 @@ import kotlinx.coroutines.withContext
 import me.gm.cleaner.R
 import me.gm.cleaner.app.ConfirmationDialog
 import me.gm.cleaner.client.CleanerClient
+import me.gm.cleaner.client.queryAssociations
 import me.gm.cleaner.client.ui.storageredirect.MountWizard
 import me.gm.cleaner.client.ui.storageredirect.RedirectReachabilityAnalyzer
 import me.gm.cleaner.dao.RootPreferences
@@ -441,8 +442,16 @@ class MoreOptionsFragment : BaseSettingsFragment() {
                                 installedNonSystemApps.firstOrNull { it.packageName == packageInfo.packageName }
                             }
                             for (pi in selectedApps) {
+                                val names = queryAssociations(pi)
+                                if (names == null) {
+                                    withContext(Dispatchers.Main) {
+                                        context?.let { Toast.makeText(it, me.gm.cleaner.R.string.storage_redirect_associations_unavailable, Toast.LENGTH_LONG).show() }
+                                    }
+                                    return@launch
+                                }
                                 val wizard = MountWizard(pi)
-                                tx.putRedirect(wizard.createRules(answers), listOf(pi.packageName))
+                                // 共享 UID 决定需要保留的目录，批量操作只写入用户勾选的包。
+                                tx.putRedirect(wizard.createRules(answers, names.uidPackages), listOf(pi.packageName))
                             }
                             val r = tx.commitStructured()
                             when (r.overall) {

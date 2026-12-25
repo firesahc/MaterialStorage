@@ -30,6 +30,8 @@ import me.gm.cleaner.app.BaseFragment
 import me.gm.cleaner.app.ConfirmationDialog
 import me.gm.cleaner.app.InfoDialog
 import me.gm.cleaner.client.CleanerClient
+import me.gm.cleaner.client.PackageAssociations
+import me.gm.cleaner.client.queryAssociations
 import me.gm.cleaner.client.ui.storageredirect.ConnectionState.Companion.LEVEL_ERROR
 import me.gm.cleaner.client.ui.storageredirect.ConnectionState.Companion.LEVEL_INFO
 import me.gm.cleaner.client.ui.storageredirect.ExitMode.Companion.ASK_OR_EXIT
@@ -90,7 +92,9 @@ class StorageRedirectFragment : BaseFragment() {
 
         val hintAdapter = HintCategoryAdapter()
         viewModel.hintsLiveData.observe(viewLifecycleOwner) { hints ->
-            if (hints.isNotEmpty()) {
+            if (hints.isEmpty()) {
+                adapters.removeAdapter(hintAdapter)
+            } else {
                 hintAdapter.submitList(hints) {
                     adapters.addAdapter(
                         adapters.adapters.indexOfFirst { it is StatusCategoryAdapter } + 1,
@@ -113,6 +117,10 @@ class StorageRedirectFragment : BaseFragment() {
             else null
         }
         val wizardAdapter = WizardAdapter(this, viewModel)
+        viewModel.associationLiveData.observe(viewLifecycleOwner) {
+            wizardAdapter.notifyItemChanged(0)
+            buttonsAdapter.notifyItemChanged(0)
+        }
 
         viewModel.modeLiveData.observe(viewLifecycleOwner) { mode ->
             if (BuildConfig.DEBUG) Log.i("CleanerTest", "StorageRedirect: mode=$mode")
@@ -182,7 +190,6 @@ class StorageRedirectFragment : BaseFragment() {
                 viewModel.mode = Mode.Editor
             }
         }
-        viewModel.initMountWizard(args.pi)
 
         if (RuntimeSystemProperties.getBoolean("persist.sys.fuse", false) ?: false &&
             CleanerClient.pingBinder()
@@ -225,38 +232,19 @@ class StorageRedirectFragment : BaseFragment() {
                 }
             }
 
-            if (viewModel.sharedUserIdPackages == null) {
-                viewModel.loadSharedUserIdPackagesAsync(args.pi).await()
-                val sharedUserIdPackages = viewModel.sharedUserIdPackages!!
-                if (sharedUserIdPackages.size > 1) {
-                    viewModel.addHint(
-                        LEVEL_INFO, getString(
-                            R.string.storage_redirect_warn_shared_userid,
-                            args.pi.sharedUserId,
-                            sharedUserIdPackages
-                                .filter { it.packageName != args.pi.packageName }
-                                .map { AppLabelCache.getPackageLabel(it) }
-                                .listFormat(getString(R.string.delimiter))
-                        )
-                    )
-                }
-            }
+        }
 
-            if (viewModel.sharedProcessPackages == null) {
-                viewModel.loadSharedProcessPackagesAsync(args.pi).await()
-                val sharedProcessPackages = viewModel.sharedProcessPackages!!
-                if (sharedProcessPackages.size > 1) {
-                    viewModel.addHint(
-                        LEVEL_INFO, getString(
-                            R.string.storage_redirect_warn_shared_proc,
-                            args.pi.applicationInfo.processName,
-                            sharedProcessPackages
-                                .filter { it.packageName != args.pi.packageName }
-                                .map { AppLabelCache.getPackageLabel(it) }
-                                .listFormat(getString(R.string.delimiter))
-                        )
-                    )
+        viewLifecycleOwner.lifecycleScope.launch {
+            if (viewModel.associations == null) {
+                val names = withContext(Dispatchers.IO) { queryAssociations(args.pi) }
+                if (viewModel.associations == null && names != null) {
+                    showAssociations(names)
+                } else if (viewModel.associations == null) {
+                    Toast.makeText(requireContext(), R.string.storage_redirect_associations_unavailable,
+                        Toast.LENGTH_LONG).show()
                 }
+            } else {
+                viewModel.initMountWizard(args.pi)
             }
         }
 
@@ -300,77 +288,125 @@ class StorageRedirectFragment : BaseFragment() {
         inflater.inflate(R.menu.applist_item, menu)
     }
 
-    override fun onOptionsItemSelected(item: MenuItem): Boolean = when (item.itemId) {
-        R.id.menu_save -> {
-            if (viewModel.mode is Mode.Wizard) {
-                viewModel.updateMountRules {
-                    clear()
-                    addAll(viewModel.wizard.createRules())
-                    add(null to null)
-                }
+    private fun showAssociations(names: PackageAssociations) {
+        viewModel.initMountWizard(args.pi)
+        viewModel.associations = names
+        val hints = mutableListOf<Pair<Int, String>>()
+        fun hint(packages: List<String>, id: Int, value: String?) {
+            val others = packages.filterNot { it == args.pi.packageName }
+            if (others.isNotEmpty()) {
+                hints += LEVEL_INFO to getString(id, value, others.listFormat(getString(R.string.delimiter)))
             }
-            if (preferenceChanged) {
-                val rules = viewModel.mountRules
-                val inaccessible = mutableListOf<String>()
-                val unverified = mutableListOf<String>()
-                for (path in viewModel.readOnlyPaths) {
-                    val result = RedirectReachabilityAnalyzer.accessiblePlaces(rules, path)
-                    if (result.paths.isNotEmpty()) continue
-                    if (result.complete) inaccessible += path else unverified += path
-                }
-                if (inaccessible.isNotEmpty() || unverified.isNotEmpty()) {
-                    val warning = buildList {
-                        if (unverified.isNotEmpty()) add(getString(
-                            R.string.storage_redirect_read_only_paths_unverified,
-                            unverified.joinToString("\n")
-                        ))
-                        if (inaccessible.isNotEmpty()) add(getString(
-                            R.string.storage_redirect_read_only_paths_inaccessible,
-                            inaccessible.joinToString("\n")
-                        ))
-                    }.joinToString("\n\n")
-                    ConfirmationDialog
-                        .newInstance(warning)
-                        .apply {
-                            addOnPositiveButtonClickListener {
-                                onNavigateUp(SAVE_AND_REMOUNT_AND_EXIT)
-                            }
+        }
+        hint(names.uidPackages, R.string.storage_redirect_warn_shared_userid, args.pi.sharedUserId)
+        hint(names.processPackages, R.string.storage_redirect_warn_shared_proc, args.pi.applicationInfo.processName)
+        viewModel.replaceAssociationHints(hints)
+    }
+
+    private var checking = false
+    private var saving: kotlinx.coroutines.Job? = null
+
+    private fun withConfirmedPackages(action: (PackageAssociations) -> Unit) {
+        if (checking || saving?.isActive == true) return
+        viewLifecycleOwner.lifecycleScope.launch {
+            checking = true
+            val names = try {
+                withContext(Dispatchers.IO) { queryAssociations(args.pi) }
+            } finally {
+                checking = false
+            }
+            if (names == null) {
+                Toast.makeText(requireContext(), R.string.storage_redirect_associations_unavailable,
+                    Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            if (names != viewModel.associations) {
+                showAssociations(names)
+                InfoDialog.newInstance(getString(R.string.storage_redirect_associations_changed) +
+                    "\n" + names.uidPackages.joinToString() + "\n" + names.processPackages.joinToString())
+                    .show(childFragmentManager, null)
+                return@launch
+            }
+            action(names)
+        }
+    }
+
+    private fun prepareSave(names: PackageAssociations) {
+        if (viewModel.mode is Mode.Wizard) {
+            val generated = viewModel.wizard.rulesForEditor(names.uidPackages, viewModel.mountRules)
+            viewModel.updateMountRules {
+                clear()
+                addAll(generated)
+                add(null to null)
+            }
+        }
+        if (preferenceChanged) {
+            val rules = viewModel.mountRules
+            val inaccessible = mutableListOf<String>()
+            val unverified = mutableListOf<String>()
+            for (path in viewModel.readOnlyPaths) {
+                val result = RedirectReachabilityAnalyzer.accessiblePlaces(rules, path)
+                if (result.paths.isNotEmpty()) continue
+                if (result.complete) inaccessible += path else unverified += path
+            }
+            if (inaccessible.isNotEmpty() || unverified.isNotEmpty()) {
+                val warning = buildList {
+                    if (unverified.isNotEmpty()) add(getString(
+                        R.string.storage_redirect_read_only_paths_unverified,
+                        unverified.joinToString("\n")
+                    ))
+                    if (inaccessible.isNotEmpty()) add(getString(
+                        R.string.storage_redirect_read_only_paths_inaccessible,
+                        inaccessible.joinToString("\n")
+                    ))
+                }.joinToString("\n\n")
+                ConfirmationDialog
+                    .newInstance(warning)
+                    .apply {
+                        addOnPositiveButtonClickListener {
+                            onNavigateUp(SAVE_AND_REMOUNT_AND_EXIT)
                         }
-                        .show(childFragmentManager, null)
-                } else {
-                    val dirOps = viewModel.wizard.getRecommendDirOps(
-                        viewModel.configuredMountRules(),
-                        viewModel.mountRules
-                    )
-                    if (dirOps.isEmpty()) {
-                        onNavigateUp(SAVE_AND_REMOUNT_AND_EXIT)
-                    } else {
-                        val entries = ArrayList<Pair<String, String>>(dirOps.size)
-                        val moveItems = ArrayList<Boolean>(dirOps.size)
-                        val checkedItems = ArrayList<Boolean>(dirOps.size)
-                        dirOps.forEach { op ->
-                            entries += op.from to op.to
-                            moveItems += op is MountWizard.DirOp.Move
-                            checkedItems += op.checkByDefault
-                        }
-                        RecommendDirOpsDialog
-                            .newInstance(
-                                args.pi.packageName,
-                                entries,
-                                moveItems.toBooleanArray(),
-                                checkedItems.toBooleanArray()
-                            )
-                            .show(childFragmentManager, null)
                     }
-                }
-            } else if (viewModel.runningStatus?.isNotEmpty() == true &&
-                viewModel.hasMountException
-            ) {
-                AskRemountDialog()
                     .show(childFragmentManager, null)
             } else {
-                onNavigateUp(SAVE_AND_EXIT)
+                val dirOps = viewModel.wizard.getRecommendDirOps(
+                    viewModel.configuredMountRules(),
+                    viewModel.mountRules
+                )
+                if (dirOps.isEmpty()) {
+                    onNavigateUp(SAVE_AND_REMOUNT_AND_EXIT)
+                } else {
+                    val entries = ArrayList<Pair<String, String>>(dirOps.size)
+                    val moveItems = ArrayList<Boolean>(dirOps.size)
+                    val checkedItems = ArrayList<Boolean>(dirOps.size)
+                    dirOps.forEach { op ->
+                        entries += op.from to op.to
+                        moveItems += op is MountWizard.DirOp.Move
+                        checkedItems += op.checkByDefault
+                    }
+                    RecommendDirOpsDialog
+                        .newInstance(
+                            args.pi.packageName,
+                            entries,
+                            moveItems.toBooleanArray(),
+                            checkedItems.toBooleanArray()
+                        )
+                        .show(childFragmentManager, null)
+                }
             }
+        } else if (viewModel.runningStatus?.isNotEmpty() == true &&
+            viewModel.hasMountException
+        ) {
+            AskRemountDialog()
+                .show(childFragmentManager, null)
+        } else {
+            onNavigateUp(SAVE_AND_EXIT)
+        }
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean = when (item.itemId) {
+        R.id.menu_save -> {
+            withConfirmedPackages(::prepareSave)
             true
         }
 
@@ -487,76 +523,43 @@ class StorageRedirectFragment : BaseFragment() {
                 findNavController().navigateUp()
             }
 
-            SAVE_AND_EXIT -> {
-                if (BuildConfig.DEBUG) Log.i("CleanerTest", "StorageRedirect: save rules for ${args.pi.packageName}")
-                viewLifecycleOwner.lifecycleScope.launch {
-                    val failureMessageRes = savePolicies(args.pi)
-                    if (failureMessageRes != null) {
-                        Toast.makeText(
-                            requireContext(),
-                            getString(failureMessageRes),
-                            Toast.LENGTH_LONG,
-                        ).show()
-                        return@launch
-                    }
-                    withContext(Dispatchers.IO) {
-                        viewModel.permissionToGrant.entries.forEach { (permission, grant) ->
-                            if (grant != PackageManager.PERMISSION_GRANTED &&
-                                viewModel.isRuntime(permission)
-                            ) {
-                                viewModel.setPackagePermission(
-                                    args.pi.applicationInfo, permission, true
-                                )
-                            }
-                        }
-                    }
-                    findNavController().navigateUp()
-                }
-            }
-
-            SAVE_AND_REMOUNT_AND_EXIT -> {
-                if (BuildConfig.DEBUG) Log.i("CleanerTest", "StorageRedirect: save rules for ${args.pi.packageName}")
-                viewLifecycleOwner.lifecycleScope.launch {
-                    val failureMessageRes = savePolicies(args.pi)
-                    if (failureMessageRes != null) {
-                        Toast.makeText(
-                            requireContext(),
-                            getString(failureMessageRes),
-                            Toast.LENGTH_LONG,
-                        ).show()
-                        return@launch
-                    }
-                    withContext(Dispatchers.IO) {
-                        viewModel.permissionToGrant.entries.forEach { (permission, grant) ->
-                            if (grant != PackageManager.PERMISSION_GRANTED) {
-                                viewModel.setPackagePermission(
-                                    args.pi.applicationInfo, permission, true
-                                )
-                            }
-                        }
-                        if (viewModel.runningStatus?.isNotEmpty() == true) {
-                            CleanerClient.service?.remount(
-                                viewModel.sharedProcessPackageNamesOrSelf(args.pi)
-                                    .toTypedArray()
-                            )
-                        }
-                    }
-                    findNavController().navigateUp()
-                }
-            }
-
+            SAVE_AND_EXIT, SAVE_AND_REMOUNT_AND_EXIT -> save(mode)
             EXIT -> findNavController().navigateUp()
         }
     }
 
-    private suspend fun savePolicies(packageInfo: android.content.pm.PackageInfo): Int? {
-        return withContext(Dispatchers.IO) {
-            viewModel.ensureSharedPackagesLoaded(packageInfo)
-            val redirectResult = viewModel.writeMountRules(packageInfo)
-            val readOnlyResult = viewModel.writeReadOnlyPaths(packageInfo)
-            listOf(redirectResult, readOnlyResult)
-                .firstOrNull { !it.success }
-                ?.let { viewModel.policyFailureMessage(it.failureKind) }
+    internal fun save(@ExitMode mode: Int, directoryOps: () -> Unit = {}) {
+        withConfirmedPackages { names ->
+            val remount = mode == SAVE_AND_REMOUNT_AND_EXIT
+            saving = viewLifecycleOwner.lifecycleScope.launch {
+                val failure = withContext(Dispatchers.IO) {
+                    // 目录操作、两类配置写入及重新挂载使用同一次确认的范围。
+                    val redirectResult = viewModel.writeMountRules(names.processPackages)
+                    if (!redirectResult.success) return@withContext redirectResult
+                    val readOnlyResult = viewModel.writeReadOnlyPaths(names.uidPackages)
+                    if (!readOnlyResult.success) return@withContext readOnlyResult
+                    directoryOps()
+                    null
+                }
+                if (failure != null) {
+                    Toast.makeText(requireContext(), viewModel.policyFailureMessage(failure.failureKind),
+                        Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                withContext(Dispatchers.IO) {
+                    viewModel.permissionToGrant.entries.forEach { (permission, grant) ->
+                        if (grant != PackageManager.PERMISSION_GRANTED &&
+                            (remount || viewModel.isRuntime(permission))
+                        ) {
+                            viewModel.setPackagePermission(args.pi.applicationInfo, permission, true)
+                        }
+                    }
+                    if (remount && viewModel.runningStatus?.isNotEmpty() == true) {
+                        CleanerClient.service?.remount(names.processPackages.toTypedArray())
+                    }
+                }
+                findNavController().navigateUp()
+            }
         }
     }
 }

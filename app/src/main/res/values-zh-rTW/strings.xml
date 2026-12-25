@@ -243,6 +243,8 @@
     <string name="storage_redirect_policy_conflict">配置已被其他操作修改，請重新載入後再保存。</string>
     <string name="storage_redirect_policy_corrupt">配置源已損壞，修改未保存。</string>
     <string name="storage_redirect_policy_invalid">規則無效，修改未保存。</string>
+    <string name="storage_redirect_associations_unavailable">無法確認關聯應用程式，請檢查服務後重試。</string>
+    <string name="storage_redirect_associations_changed">關聯應用程式已變更，請核對作用範圍後重新儲存。</string>
     <string name="storage_redirect_policy_write_failed">配置寫入失敗，請重試。</string>
     <string name="storage_redirect_status_header">運行狀態</string>
     <string name="storage_redirect_status_summary_prefix">此應用正在運行，其進程 id：%s。</string>

@@ -7,6 +7,7 @@ import android.media.MediaScannerConnection
 import android.os.Bundle
 import android.os.Process
 import android.util.Log
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
@@ -132,13 +133,20 @@ abstract class BasePromptActivity : AppCompatActivity() {
             .setMessage(prompt + "\n" + getString(R.string.add_mount_rule_to_fix_prompt))
             .setView(binding.root)
             .setPositiveButton(R.string.yes) { _, _ ->
+                val migrate = binding.migrate.isChecked
+                val hide = binding.hidelist.isChecked
+                val target = packageInfo
+                val filesToMigrate = recommendMountRuleToFilesToMigrate.removeAll(recommendMountRuleToken)
                 lifecycleScope.launch {
-                    val filesToMigrate = recommendMountRuleToFilesToMigrate
-                        .removeAll(recommendMountRuleToken)
-                    withContext(Dispatchers.IO) {
-                        val wizard = MountWizard(packageInfo)
+                    val error = withContext(Dispatchers.IO) {
+                        val names = queryAssociations(target)
+                            ?: return@withContext R.string.storage_redirect_associations_unavailable
+                        val wizard = MountWizard(target)
+                        val store = ConfiguredPolicyStoreProvider.instance
+                        val revision = store.readRedirect().revision
                         val answers = wizard.retrodictAnswers(
-                            ConfiguredPolicyStoreProvider.instance.getPackageSrZipped(packageName)
+                            store.getPackageSrZipped(packageName),
+                            names.uidPackages,
                         )
                         answers.q2 = true
                         answers.updateMountRules {
@@ -152,11 +160,19 @@ abstract class BasePromptActivity : AppCompatActivity() {
                                 }
                             }
                         }
-                        val rules = wizard.createRules(answers)
+                        val rules = wizard.createRules(answers, names.uidPackages)
+                        val current = queryAssociations(target)
+                            ?: return@withContext R.string.storage_redirect_associations_unavailable
+                        if (current != names) return@withContext R.string.storage_redirect_associations_changed
 
-                        if (intent.action == NotificationService.ACTION_REDIRECTED_TO_INTERNAL &&
-                            binding.migrate.isChecked
-                        ) {
+                        val writeResult = store.updateRedirect(revision) {
+                            it.replaceRedirectRules(rules, names.processPackages)
+                        }
+                        if (!writeResult.success) {
+                            Log.e("MC/Policy", "put redirect failed: ${writeResult.error}")
+                            return@withContext R.string.storage_redirect_policy_write_failed
+                        }
+                        if (intent.action == NotificationService.ACTION_REDIRECTED_TO_INTERNAL && migrate) {
                             filesToMigrate.forEach { (path, mountedPath) ->
                                 val newPath = RedirectReachabilityAnalyzer.mountedPath(rules, path)
                                 CleanerClient.service?.move(mountedPath, newPath)
@@ -169,31 +185,23 @@ abstract class BasePromptActivity : AppCompatActivity() {
                             }
                         }
 
-                        updateDenyList(binding.hidelist.isChecked, packageName)
-
-                        val sharedProcessPackages = getSharedProcessPackages(packageInfo)
-                            .map { it.packageName }
-                        val store = ConfiguredPolicyStoreProvider.instance
-                        val writeResult = store
-                            .updateRedirect(store.snapshots.value.redirect.revision) { it.replaceRedirectRules(rules, sharedProcessPackages) }
-                        if (!writeResult.success) {
-                            Log.e("MC/Policy", "put redirect failed: ${writeResult.error}")
-                        } else if (!writeResult.changed) {
-                            Log.i("MC/Policy", "put redirect unchanged, skip notify/remount")
-                        } else {
+                        updateDenyList(hide, packageName)
+                        if (writeResult.changed) {
                             CleanerClient.service?.notifySrChanged()
-                            CleanerClient.service?.remount(sharedProcessPackages.toTypedArray())
+                            CleanerClient.service?.remount(names.processPackages.toTypedArray())
                         }
+                        null
                     }
+                    if (error != null) Toast.makeText(this@BasePromptActivity, error, Toast.LENGTH_LONG).show()
                     finish()
                 }
             }
             .setNegativeButton(R.string.no) { _, _ ->
                 lifecycleScope.launch {
-                    val filesToMigrate = recommendMountRuleToFilesToMigrate
-                        .removeAll(recommendMountRuleToken)
+                    recommendMountRuleToFilesToMigrate.removeAll(recommendMountRuleToken)
+                    val hide = binding.hidelist.isChecked
                     withContext(Dispatchers.IO) {
-                        updateDenyList(binding.hidelist.isChecked, packageName)
+                        updateDenyList(hide, packageName)
                     }
                     finish()
                 }

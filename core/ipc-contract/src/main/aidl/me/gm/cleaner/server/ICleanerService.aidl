@@ -85,4 +85,7 @@ interface ICleanerService {
     // 获取日志目录统计信息（总大小、文件数量）
     // 返回 Bundle: { totalBytes: long, fileCount: int, available: boolean }
     Bundle getLogDirStats() = 32;
+
+    // Same user and full UID. Null means membership could not be confirmed.
+    @nullable ParceledListSlice<PackageInfo> getPackagesForUid(int uid) = 33;
 }

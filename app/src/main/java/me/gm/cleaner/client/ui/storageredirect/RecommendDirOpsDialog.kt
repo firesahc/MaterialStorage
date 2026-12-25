@@ -4,11 +4,7 @@ import android.app.Dialog
 import android.os.Bundle
 import androidx.appcompat.app.AppCompatDialogFragment
 import androidx.core.os.bundleOf
-import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import me.gm.cleaner.R
 import me.gm.cleaner.client.CleanerClient
 import me.gm.cleaner.client.ui.storageredirect.ExitMode.Companion.SAVE_AND_REMOUNT_AND_EXIT
@@ -40,20 +36,13 @@ class RecommendDirOpsDialog : AppCompatDialogFragment() {
                 checkedItems[which] = isChecked
             }
             .setPositiveButton(R.string.yes) { _, _ ->
-                parentFragment.lifecycleScope.launch {
-                    withContext(Dispatchers.IO) {
-                        dirOps.forEachIndexed { index, (from, to) ->
-                            if (checkedItems[index]) {
-                                if (moveItems[index]) {
-                                    CleanerClient.service?.move(from, to)
-                                } else {
-                                    CleanerClient.service?.copy(from, to)
-                                }
-                            }
+                parentFragment.save(SAVE_AND_REMOUNT_AND_EXIT) {
+                    dirOps.forEachIndexed { index, (from, to) ->
+                        if (checkedItems[index]) {
+                            if (moveItems[index]) CleanerClient.service?.move(from, to)
+                            else CleanerClient.service?.copy(from, to)
                         }
-
                     }
-                    navigateUp()
                 }
             }
             .setNegativeButton(R.string.no) { _, _ ->

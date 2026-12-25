@@ -220,7 +220,8 @@ class WizardAdapter(
     )
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
-        viewModel.wizard.bindView(viewModel.mountRules, holder.binding, fragment)
+        val names = viewModel.associations ?: return
+        viewModel.wizard.bindView(names.uidPackages, viewModel.mountRules, holder.binding, fragment)
     }
 
     override fun getItemCount(): Int = 1
@@ -287,23 +288,25 @@ class ButtonsAdapter(
             is Mode.Wizard -> {
                 binding.welcome.root.isVisible = false
                 binding.questions.root.isVisible = true
-                viewModel.wizard.bindButton(binding.questions, fragment) {
-                    viewModel.appCategory.getOrNull()
+                val names = viewModel.associations
+                binding.questions.submit.isEnabled = names != null
+                if (names != null) {
+                    viewModel.wizard.bindButton(binding.questions, fragment) {
+                        viewModel.appCategory.getOrNull()
+                    }
                 }
                 binding.questions.submit.setOnClickListener {
+                    val current = viewModel.associations ?: return@setOnClickListener
+                    val generated = viewModel.wizard.rulesForEditor(current.uidPackages, viewModel.mountRules)
                     viewModel.updateMountRules {
                         clear()
-                        addAll(viewModel.wizard.createRules())
+                        addAll(generated)
                         add(null to null)
                     }
                     viewModel.mode = Mode.Editor
                 }
                 binding.questions.up.setOnClickListener {
-                    viewModel.mode = if (viewModel.mountRules.isNotEmpty()) {
-                        Mode.Editor
-                    } else {
-                        Mode.Welcome
-                    }
+                    viewModel.mode = if (viewModel.mountRules.isNotEmpty()) Mode.Editor else Mode.Welcome
                 }
             }
         }

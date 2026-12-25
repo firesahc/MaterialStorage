@@ -37,7 +37,6 @@ import me.gm.cleaner.browser.filepicker.FilePickerDialog.Companion.SelectType.Co
 import me.gm.cleaner.browser.filepicker.FilePickerDialog.Companion.SelectType.Companion.SELECT_FOLDER
 import me.gm.cleaner.client.CleanerClient
 import me.gm.cleaner.client.getPathWithEvent
-import me.gm.cleaner.client.getSharedUserIdPackages
 import me.gm.cleaner.dao.AppLabelCache
 import me.gm.cleaner.dao.ServiceMoreOptionsPreferences
 import me.gm.cleaner.databinding.StorageRedirectCategoryMountButtonsWizardBinding
@@ -224,20 +223,20 @@ class MountWizard(private val packageInfo: PackageInfo) {
     private lateinit var wizardBinding: StorageRedirectCategoryMountWizardQuestionsBinding
     private lateinit var answers: WizardAnswers
     fun bindView(
+        sharedNames: List<String>,
         mountRules: List<Pair<String, String>>,
         binding: StorageRedirectCategoryMountWizardQuestionsBinding,
         fragment: StorageRedirectFragment
     ) {
-        val isFirstTimeBinding = !::wizardBinding.isInitialized
         wizardBinding = binding
-        if (isFirstTimeBinding) {
-            answers = if (mountRules.isNotEmpty()) {
-                retrodictAnswers(mountRules)
-            } else {
-                initialAnswers
-            }
+        bindView(editorAnswers(sharedNames, mountRules), binding, fragment)
+    }
+
+    private fun editorAnswers(sharedNames: List<String>, rules: List<Pair<String, String>>): WizardAnswers {
+        if (!::answers.isInitialized) {
+            answers = if (rules.isEmpty()) initialAnswers else retrodictAnswers(rules, sharedNames)
         }
-        bindView(answers, binding, fragment)
+        return answers
     }
 
     fun bindButton(
@@ -453,11 +452,12 @@ class MountWizard(private val packageInfo: PackageInfo) {
     // 承载 q1 根目录重定向的专用子目录：Android/data/<pkg>/sdcard
     private val sandboxRootDir: String = File(dataDir, WizardAnswers.Q1_ROOT_DIR_SANDBOX).path
 
-    fun createRules(): List<Pair<String, String>> = createRules(answers)
+    fun rulesForEditor(sharedNames: List<String>, rules: List<Pair<String, String>>) =
+        createRules(editorAnswers(sharedNames, rules), sharedNames)
 
     private val inaccessibleMarker: Pair<String, String> by lazy { cacheDir to sdDir }
 
-    fun createRules(answers: WizardAnswers): List<Pair<String, String>> {
+    fun createRules(answers: WizardAnswers, sharedNames: List<String>): List<Pair<String, String>> {
         val rules = mutableListOf<Pair<String, String>>()
         if (answers.q1) {
             rules += if (answers.q11) {
@@ -499,18 +499,18 @@ class MountWizard(private val packageInfo: PackageInfo) {
             }
         }
         if (answers.q1) {
-            getSharedUserIdPackages(packageInfo)
+            sharedNames
                 .asSequence()
-                .filter { it.packageName != packageName }
+                .filter { it != packageName }
                 .forEach { otherPackageInfo ->
                     val otherDataDir =
-                        RuntimeFileUtils.androidDataDir.resolve(otherPackageInfo.packageName).path
+                        RuntimeFileUtils.androidDataDir.resolve(otherPackageInfo).path
                     if (!rules.contains(otherDataDir to otherDataDir)) {
                         rules += otherDataDir to otherDataDir
                     }
                     if (answers.q12) {
                         val otherObbDir =
-                            RuntimeFileUtils.androidObbDir.resolve(otherPackageInfo.packageName).path
+                            RuntimeFileUtils.androidObbDir.resolve(otherPackageInfo).path
                         if (!rules.contains(otherObbDir to otherObbDir)) {
                             rules += otherObbDir to otherObbDir
                         }
@@ -520,26 +520,16 @@ class MountWizard(private val packageInfo: PackageInfo) {
         return rules
     }
 
-    fun retrodictAnswers(mountRules: List<Pair<String, String>>): WizardAnswers {
+    fun retrodictAnswers(mountRules: List<Pair<String, String>>, sharedNames: List<String>): WizardAnswers {
         val answers = WizardAnswers()
         // P0：createRules 在尾部追加 sharedUid 自对规则（otherDataDir/otherObbDir），
         // 旧 retrodict 未剥离，尾部自对会被误判为 q3 自定义，导致 round-trip 腐败。
         // 这里先剥离确定性 sharedUid 尾部，createRules 会按 q1/q12 重新生成。
-        val sharedUidPairs = try {
-            getSharedUserIdPackages(packageInfo)
-                .asSequence()
-                .filter { it.packageName != packageName }
-                .flatMap { otherPackageInfo ->
-                    sequenceOf(
-                        RuntimeFileUtils.androidDataDir.resolve(otherPackageInfo.packageName).path to
-                                RuntimeFileUtils.androidDataDir.resolve(otherPackageInfo.packageName).path,
-                        RuntimeFileUtils.androidObbDir.resolve(otherPackageInfo.packageName).path to
-                                RuntimeFileUtils.androidObbDir.resolve(otherPackageInfo.packageName).path,
-                    )
-                }.toSet()
-        } catch (_: Exception) {
-            emptySet()
-        }
+        val sharedUidPairs = sharedNames.asSequence().filter { it != packageName }
+            .flatMap { name ->
+                sequenceOf(RuntimeFileUtils.androidDataDir, RuntimeFileUtils.androidObbDir)
+                    .map { it.resolve(name).path }.map { it to it }
+            }.toSet()
         var rulesNotBacktracked = if (sharedUidPairs.isEmpty()) {
             mountRules
         } else {

@@ -129,6 +129,36 @@ public class CleanerService extends ICleanerService.Stub {
     }
 
     @Override
+    @Nullable
+    public ParceledListSlice<PackageInfo> getPackagesForUid(final int uid) {
+        enforceManager(BuildConfig.DEBUG ? "getPackagesForUid" : 33);
+        if (uid < 0) return null;
+        try {
+            final String[] names = SystemService.getPackagesForUid(uid);
+            if (names == null || names.length == 0) return null;
+            final int user = RuntimeFileUtils.INSTANCE.toUserId(uid);
+            final var packages = new ArrayList<PackageInfo>(names.length);
+            for (final String name : names) {
+                if (name == null || name.isEmpty()) return null;
+                final var info = SystemService.getPackageInfo(name, 0, user);
+                if (info == null || !name.equals(info.packageName) ||
+                        info.applicationInfo == null || info.applicationInfo.uid != uid) return null;
+                packages.add(info);
+            }
+            // Reject a package install/uninstall racing the per-package lookups.
+            final String[] after = SystemService.getPackagesForUid(uid);
+            if (after == null || names.length != after.length) return null;
+            java.util.Arrays.sort(names);
+            java.util.Arrays.sort(after);
+            if (!java.util.Arrays.equals(names, after)) return null;
+            return new ParceledListSlice<>(packages);
+        } catch (RemoteException | RuntimeException e) {
+            Log.w(TAG, "Unable to resolve UID membership", e);
+            return null;
+        }
+    }
+
+    @Override
     public PackageInfo getPackageInfo(@Nonnull final String packageName, final int flags) {
         enforceManager(BuildConfig.DEBUG ? "getPackageInfo" : 4);
         return SystemService.getPackageInfoNoThrow(packageName, flags, 0);
