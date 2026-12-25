@@ -14,6 +14,7 @@ import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,10 +30,10 @@ import me.gm.cleaner.core.config.PolicyRuleIndex
 import me.gm.cleaner.core.config.ServicePreferences
 import me.gm.cleaner.core.config.policyRuleIndex
 import me.gm.cleaner.dao.AppLabelCache
-import me.gm.cleaner.model.BulkCursor
 import me.gm.cleaner.model.FileSystemEvent
 import me.gm.cleaner.model.FileSystemRecordContract
 import me.gm.cleaner.server.IFileChangeObserver
+import java.io.IOException
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import kotlin.io.path.Path
@@ -65,7 +66,7 @@ class FileSystemRecordViewModel(application: Application) :
     }
 
     /** 只在单线程 dispatcher 上调用，避免对 PackageInfo 缓存加锁。 */
-    internal fun mapEvent(event: FileSystemEvent): FileSystemRecordModel {
+    private fun mapEvent(event: FileSystemEvent): FileSystemRecordModel {
         val pi = packageInfoFor(event.packageName)
         val readOnlyPaths = ensurePolicyIndex().readOnlyPaths(
             event.packageName,
@@ -80,30 +81,53 @@ class FileSystemRecordViewModel(application: Application) :
         )
     }
 
-    internal val _fileSystemRecordLiveData: MutableLiveData<FileSystemRecordState> =
+    private val _fileSystemRecordLiveData: MutableLiveData<FileSystemRecordState> =
         MutableLiveData<FileSystemRecordState>(FileSystemRecordState.Loading)
     val fileSystemRecordLiveData: LiveData<FileSystemRecordState>
         get() = _fileSystemRecordLiveData
-    internal val fileSystemRecord: MutableList<FileSystemRecordModel> = mutableListOf()
-    internal var addedByObserver: Int = 0
-    private lateinit var bulkCursor: BulkCursor<FileSystemEvent>
-
-    internal val dispatcher: ExecutorCoroutineDispatcher =
+    private val dispatcher: ExecutorCoroutineDispatcher =
         Executors.newSingleThreadExecutor().asCoroutineDispatcher()
 
-    internal var loadJob: Job = SupervisorJob()
+    // 查询切换可能来自主线程或清理对话框的 IO 线程。游标和列表只在 dispatcher 上使用。
+    private var queryScope: CoroutineScope? = null
+    private var history: RecordHistory<FileSystemEvent>? = null
+    private lateinit var records: RecordListBuffer<FileSystemRecordModel>
+    private var cleared = false
+
+    @Synchronized
+    private fun launchQueryTask(
+        opening: Boolean = false,
+        block: CoroutineScope.() -> Unit,
+    ) {
+        val scope = queryScope ?: return
+        scope.launch {
+            if (!opening && history == null) return@launch
+            try {
+                block()
+            } catch (e: IOException) {
+                // 已声明还有数据却收到空页，可能是 Binder 读取失败，等待用户重试。
+                if (BuildConfig.DEBUG) Log.w("CleanerTest", "Record page unavailable", e)
+                synchronized(this@FileSystemRecordViewModel) {
+                    if (scope === queryScope) {
+                        publish(scope, FileSystemRecordState.Unavailable)
+                        cancelQuery()
+                    }
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    private fun publish(scope: CoroutineScope, state: FileSystemRecordState) {
+        scope.ensureActive()
+        _fileSystemRecordLiveData.postValue(state)
+    }
 
     private fun CoroutineScope.loadMoreForRequestedSize(size: Int): List<FileSystemRecordModel> {
-        val fileSystemRecord = ArrayList<FileSystemEvent>(size)
-        while (fileSystemRecord.size < size) {
+        return checkNotNull(history).read(this, size).map {
             ensureActive()
-            val list = bulkCursor.load(size - fileSystemRecord.size)
-            if (list.isEmpty()) {
-                break
-            }
-            fileSystemRecord += list
+            mapEvent(it)
         }
-        return fileSystemRecord.map(::mapEvent)
     }
 
     private fun CoroutineScope.loadMoreInternal(size: Int): List<FileSystemRecordModel> {
@@ -127,25 +151,19 @@ class FileSystemRecordViewModel(application: Application) :
     }
 
     fun loadMore() {
-        if (!::bulkCursor.isInitialized) {
-            return
-        }
-        viewModelScope.launch(loadJob + dispatcher) {
-            _fileSystemRecordLiveData.postValue(FileSystemRecordState.LoadingMore(-1))
-            fileSystemRecord += loadMoreInternal(LOAD_SIZE)
-            _fileSystemRecordLiveData.postValue(FileSystemRecordState.Done(fileSystemRecord.toList()))
+        launchQueryTask {
+            if (checkNotNull(history).remaining == 0) return@launchQueryTask
+            publish(this, FileSystemRecordState.LoadingMore(-1))
+            records.appendHistory(loadMoreInternal(LOAD_SIZE))
+            records.publishSnapshot()
         }
     }
 
     fun loadAll() {
-        if (!::bulkCursor.isInitialized) {
-            return
-        }
-        loadJob.cancel()
-        loadJob = SupervisorJob()
-        viewModelScope.launch(loadJob + dispatcher) {
-            ensureActive()
-            val unloadedSize = bulkCursor.count - (fileSystemRecord.size - addedByObserver)
+        // 与 loadMore 串行使用同一游标，不取消已读但尚未映射完的页或待刷新的事件。
+        launchQueryTask {
+            val unloadedSize = checkNotNull(history).remaining
+            if (unloadedSize == 0) return@launchQueryTask
             var loaded = 0
             while (loaded < unloadedSize) {
                 val batchSize = minOf(LOAD_ALL_BATCH_SIZE, unloadedSize - loaded)
@@ -153,39 +171,51 @@ class FileSystemRecordViewModel(application: Application) :
                 if (batch.isEmpty()) {
                     break
                 }
-                fileSystemRecord += batch
+                records.appendHistory(batch)
                 loaded += batch.size
-                _fileSystemRecordLiveData.postValue(
-                    FileSystemRecordState.LoadingMore(100 * loaded / unloadedSize)
-                )
+                publish(this, FileSystemRecordState.LoadingMore(100 * loaded / unloadedSize))
             }
-            _fileSystemRecordLiveData.postValue(FileSystemRecordState.Done(fileSystemRecord.toList()))
+            records.publishSnapshot()
         }
     }
 
+    @Synchronized
+    private fun cancelQuery() {
+        val scope = queryScope ?: return
+        queryScope = null
+        scope.cancel()
+        // 与查询任务使用同一队列，排在旧查询返回之后、新查询打开之前。
+        dispatcher.executor.execute {
+            history?.close()
+            history = null
+        }
+    }
+
+    @Synchronized
     fun setLoading() {
+        if (cleared) return
+        cancelQuery()
         _fileSystemRecordLiveData.postValue(FileSystemRecordState.Loading)
     }
 
+    @Synchronized
     fun reload() {
-        loadJob.cancel()
-        loadJob = SupervisorJob()
-        viewModelScope.launch(loadJob + dispatcher) {
+        if (cleared) return
+        cancelQuery()
+        val scope = CoroutineScope(SupervisorJob(viewModelScope.coroutineContext[Job]) + dispatcher)
+        queryScope = scope
+        launchQueryTask(opening = true) {
             val t0 = SystemClock.elapsedRealtime()
-            fileSystemRecord.clear()
-            addedByObserver = 0
+            records = RecordListBuffer(scope) { publish(scope, FileSystemRecordState.Done(it)) }
             packageInfoCache.clear()
             policyIndex = null
             ensureActive()
-            if (::bulkCursor.isInitialized) {
-                bulkCursor.close()
-            }
 
             val service = CleanerClient.service
             if (service == null) {
                 if (BuildConfig.DEBUG) Log.e("CleanerTest", "FileSystemRecord.reload: server not ready")
-                _fileSystemRecordLiveData.postValue(FileSystemRecordState.Unavailable)
-                return@launch
+                publish(this, FileSystemRecordState.Unavailable)
+                return@launchQueryTask
             }
 
             val cursor = try {
@@ -195,24 +225,25 @@ class FileSystemRecordViewModel(application: Application) :
                 )
             } catch (e: Exception) {
                 if (BuildConfig.DEBUG) Log.e("CleanerTest", "FileSystemRecord.reload: query failed", e)
-                _fileSystemRecordLiveData.postValue(FileSystemRecordState.Unavailable)
-                return@launch
+                publish(this, FileSystemRecordState.Unavailable)
+                return@launchQueryTask
             } ?: run {
-                _fileSystemRecordLiveData.postValue(FileSystemRecordState.Unavailable)
-                return@launch
+                publish(this, FileSystemRecordState.Unavailable)
+                return@launchQueryTask
             }
             val t1 = SystemClock.elapsedRealtime()
-            bulkCursor = cursor
+            history = RecordHistory(cursor.count, cursor::load, cursor::close)
+            ensureActive()
             // 一次快照建索引，之后每条记录只做内存查表。
             policyIndex = ConfiguredPolicyStoreProvider.instance.policyRuleIndex()
-            fileSystemRecord += loadMoreInternal(LOAD_SIZE)
+            records.appendHistory(loadMoreInternal(LOAD_SIZE))
             val t2 = SystemClock.elapsedRealtime()
             Log.i(
                 "MC/Record",
-                "reload: records=${fileSystemRecord.size} query=${t1 - t0}ms" +
+                "reload: records=${records.historySize} query=${t1 - t0}ms" +
                     " map=${t2 - t1}ms total=${t2 - t0}ms",
             )
-            _fileSystemRecordLiveData.postValue(FileSystemRecordState.Done(fileSystemRecord.toList()))
+            records.publishSnapshot()
         }
     }
 
@@ -261,7 +292,7 @@ class FileSystemRecordViewModel(application: Application) :
             val ready = withContext(Dispatchers.IO) { CleanerClient.waitForBinder() }
             if (!ready || CleanerClient.service == null) {
                 if (BuildConfig.DEBUG) Log.e("CleanerTest", "FileSystemRecord: server not ready after timeout")
-                _fileSystemRecordLiveData.postValue(FileSystemRecordState.Unavailable)
+                publish(this, FileSystemRecordState.Unavailable)
                 return@launch
             }
             registerFileChangeObserverOnce()
@@ -269,6 +300,8 @@ class FileSystemRecordViewModel(application: Application) :
                 _checkedFilterAppsFlow, _isHideAppSpecificStorageFlow,
                 _isSearchingFlow, _queryTextFlow,
             ) { _, _, _, _ -> }.collectLatest {
+                // 防抖期间保留已显示的列表，但旧查询的待刷批次不能再发布。
+                cancelQuery()
                 // 搜索/过滤变化防抖：避免每敲一个字就重新查库并映射整页记录。
                 delay(SEARCH_DEBOUNCE_MS)
                 setLoading()
@@ -281,8 +314,7 @@ class FileSystemRecordViewModel(application: Application) :
         connectionJob?.cancel()
         connectionJob = null
         loadingStarted = false
-        loadJob.cancel()
-        loadJob = SupervisorJob()
+        setLoading()
         if (observerRegistered) {
             try {
                 CleanerClient.service?.unregisterFileChangeObserver(fileSystemChangeObserver)
@@ -291,7 +323,6 @@ class FileSystemRecordViewModel(application: Application) :
             }
             observerRegistered = false
         }
-        _fileSystemRecordLiveData.postValue(FileSystemRecordState.Loading)
         startLoadingRecord()
     }
 
@@ -311,11 +342,21 @@ class FileSystemRecordViewModel(application: Application) :
         }
     }
 
+    internal fun onFileEvent(event: FileSystemEvent, isAppSpecificStorage: Boolean) {
+        launchQueryTask {
+            if (isHideAppSpecificStorage && isAppSpecificStorage ||
+                event.packageName in checkedFilterApps ||
+                isSearching && !event.path.contains(queryText, true)
+            ) return@launchQueryTask
+            records.onEvent(mapEvent(event))
+        }
+    }
+
     override fun onCleared() {
         connectionJob?.cancel()
-        loadJob.cancel()
-        if (::bulkCursor.isInitialized) {
-            bulkCursor.close()
+        synchronized(this) {
+            cleared = true
+            cancelQuery()
         }
         if (observerRegistered) {
             try {
@@ -351,24 +392,8 @@ class FileChangeListener(viewModel: FileSystemRecordViewModel) : IFileChangeObse
         timeMillis: Long, packageName: String, path: String, flags: Int,
         isAppSpecificStorage: Boolean
     ) {
-        val viewModel = viewModelRef.get() ?: return
-        viewModel.viewModelScope.launch(viewModel.loadJob + viewModel.dispatcher) {
-            if (viewModel.isHideAppSpecificStorage && isAppSpecificStorage ||
-                packageName in viewModel.checkedFilterApps
-            ) {
-                return@launch
-            }
-            if (!viewModel.isSearching || path.contains(viewModel.queryText, true)) {
-                viewModel.fileSystemRecord.add(
-                    0, viewModel.mapEvent(
-                        FileSystemEvent(timeMillis, packageName, path, flags)
-                    )
-                )
-                viewModel.addedByObserver++
-                viewModel._fileSystemRecordLiveData.postValue(
-                    FileSystemRecordState.Done(viewModel.fileSystemRecord.toList())
-                )
-            }
-        }
+        viewModelRef.get()?.onFileEvent(
+            FileSystemEvent(timeMillis, packageName, path, flags), isAppSpecificStorage
+        )
     }
 }
