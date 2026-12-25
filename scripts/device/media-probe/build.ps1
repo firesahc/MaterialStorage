@@ -1,5 +1,6 @@
 #Requires -Version 7
-param([string]$Sdk = $env:ANDROID_HOME, [string]$BuildTools = '36.0.0', [int]$Api = 35)
+param([string]$Sdk = $env:ANDROID_HOME, [string]$BuildTools = '36.0.0', [int]$Api = 35,
+      [ValidateSet('media-probe', 'mount-probe')][string]$Probe = 'media-probe')
 $ErrorActionPreference = 'Stop'
 if (!$Sdk) {
     $line = Get-Content "$PSScriptRoot/../../../local.properties" | Where-Object { $_ -match '^sdk.dir=' }
@@ -12,7 +13,8 @@ if (!$jdk) {
     $prop = java -XshowSettings:properties -version 2>&1 | Select-String 'java.home = '
     $jdk = ($prop.ToString() -split ' = ')[1].Trim()
 }
-$out = New-Item -ItemType Directory -Force "$PSScriptRoot/build"
+$source = Join-Path (Split-Path $PSScriptRoot -Parent) $Probe
+$out = New-Item -ItemType Directory -Force "$source/build"
 $work = New-Item -ItemType Directory "$($out.FullName)/$([guid]::NewGuid())"
 $key = "$($out.FullName)/probe.jks"
 function Invoke-ProbeTool([string]$Exe) {
@@ -21,8 +23,8 @@ function Invoke-ProbeTool([string]$Exe) {
 }
 Push-Location $work.FullName
 try {
-    Invoke-ProbeTool "$tools/aapt2.exe" link -I $platform --manifest "$PSScriptRoot/AndroidManifest.xml" -o base.apk
-    Invoke-ProbeTool "$jdk/bin/javac.exe" -encoding UTF-8 --release 8 -classpath $platform -d classes "$PSScriptRoot/Probe.java"
+    Invoke-ProbeTool "$tools/aapt2.exe" link -I $platform --manifest "$source/AndroidManifest.xml" -o base.apk
+    Invoke-ProbeTool "$jdk/bin/javac.exe" -encoding UTF-8 --release 8 -classpath $platform -d classes "$source/Probe.java"
     Invoke-ProbeTool "$jdk/bin/jar.exe" cf probe.jar -C classes .
     Invoke-ProbeTool "$tools/d8.bat" --min-api 30 --lib $platform probe.jar
     Invoke-ProbeTool "$jdk/bin/jar.exe" uf base.apk classes.dex
