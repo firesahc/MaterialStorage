@@ -2,9 +2,7 @@ package me.gm.cleaner.runtime.mediaprovider.hook.policy
 
 import android.util.Log
 import me.gm.cleaner.core.common.err.ErrorCodes
-import me.gm.cleaner.core.storage.redirect.domain.MountPlanDeriver
-import me.gm.cleaner.core.storage.redirect.domain.OrderedRedirectInterpreter
-import me.gm.cleaner.core.storage.redirect.domain.RedirectRule
+import me.gm.cleaner.core.storage.redirect.domain.OrderedRedirectInterpreter.CompiledRules
 import me.gm.cleaner.runtime.mediaprovider.hook.bridge.HookDataBusBridge
 import me.gm.cleaner.runtime.mediaprovider.hook.bridge.DataBusBridgeResult
 import org.json.JSONObject
@@ -38,7 +36,7 @@ internal class ReadOnlyPolicyCache {
         fun isReadOnly(
             packageName: String,
             path: String,
-            redirects: List<RedirectRule> = emptyList(),
+            redirects: CompiledRules? = null,
         ): Boolean {
             if (generation <= 0) return false
             val paths = data[packageName] ?: return false
@@ -47,11 +45,8 @@ internal class ReadOnlyPolicyCache {
 
             // 原路径自身也是可能的来源，不能仅凭另一个只读别名扩大限制。
             if (!matches(path)) return false
-            if (redirects.isEmpty()) return true
-            val ordered = MountPlanDeriver.toOrderedRules(redirects.map { it.source to it.target })
-            // 已解析的文件只有在自身为解释终点时才可作为反向枚举起点。
-            if (OrderedRedirectInterpreter.interpret(path, ordered).derivedPath != path) return false
-            val aliases = OrderedRedirectInterpreter.deriveAliasClosure(path, ordered)
+            if (redirects == null) return true
+            val aliases = redirects.aliasesForBackingPath(path) ?: return false
             return aliases.complete && aliases.paths.all { it == path || matches(it) }
         }
     }
@@ -66,7 +61,7 @@ internal class ReadOnlyPolicyCache {
     fun isReadOnly(
         packageName: String,
         path: String,
-        redirects: List<RedirectRule> = emptyList(),
+        redirects: CompiledRules? = null,
     ): Boolean = readOnly.isReadOnly(packageName, path, redirects)
 
     /**

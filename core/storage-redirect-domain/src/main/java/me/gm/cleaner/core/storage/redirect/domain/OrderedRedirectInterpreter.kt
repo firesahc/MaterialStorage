@@ -60,13 +60,37 @@ data class RedirectAliasClosure(
  */
 object OrderedRedirectInterpreter {
 
+    /** 随包和用户的策略快照发布。只保留已校验的私有副本，不缓存路径或判定结果。 */
+    class CompiledRules internal constructor(input: List<OrderedRedirectRule>) {
+        private val rules = input.toList().also { validateOrderedRules(it) }
+
+        fun resolveMountedPath(path: String): String {
+            if (!isCanonicalAbsolutePath(path)) return path
+            return interpretValidated(path, rules).derivedPath
+        }
+
+        /** MediaStore 提供已解析路径。非终点无法作为反向枚举起点。 */
+        fun aliasesForBackingPath(path: String): RedirectAliasClosure? {
+            if (!isCanonicalAbsolutePath(path)) return null
+            val interpretation = interpretValidated(path, rules)
+            if (interpretation.derivedPath != path) return null
+            return deriveAliasClosure(interpretation, rules, DEFAULT_MAX_ALIAS_PATHS)
+        }
+    }
+
     fun interpret(
         path: String,
         rules: List<OrderedRedirectRule>,
     ): RedirectInterpretation {
         requireCanonicalAbsolutePath(path, "path")
         validateOrderedRules(rules)
+        return interpretValidated(path, rules)
+    }
 
+    private fun interpretValidated(
+        path: String,
+        rules: List<OrderedRedirectRule>,
+    ): RedirectInterpretation {
         val lastMatch = rules.indexOfLast { rule ->
             startsWithPath(path, rule.target)
         }
@@ -119,7 +143,15 @@ object OrderedRedirectInterpreter {
         maxPaths: Int = DEFAULT_MAX_ALIAS_PATHS,
     ): RedirectAliasClosure {
         require(maxPaths > 0) { "alias 闭包上限必须为正数" }
-        val interpretation = interpret(path, rules)
+        return deriveAliasClosure(interpret(path, rules), rules, maxPaths)
+    }
+
+    private fun deriveAliasClosure(
+        interpretation: RedirectInterpretation,
+        rules: List<OrderedRedirectRule>,
+        maxPaths: Int,
+    ): RedirectAliasClosure {
+        val path = interpretation.originalPath
         val backing = interpretation.derivedPath
         val aliases = linkedSetOf<String>()
         val queue = ArrayDeque<String>()
@@ -144,7 +176,8 @@ object OrderedRedirectInterpreter {
             for (rule in rules) {
                 if (!startsWithPath(current, rule.source)) continue
                 val candidate = rule.target + current.substring(rule.source.length)
-                if (interpret(candidate, rules).derivedPath != backing) continue
+                requireCanonicalAbsolutePath(candidate, "path")
+                if (interpretValidated(candidate, rules).derivedPath != backing) continue
                 if (!add(candidate)) {
                     return RedirectAliasClosure(aliases.toList(), complete = false)
                 }

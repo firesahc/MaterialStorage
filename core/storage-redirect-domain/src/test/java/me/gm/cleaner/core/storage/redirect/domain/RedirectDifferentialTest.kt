@@ -34,6 +34,32 @@ class RedirectDifferentialTest {
     }
 
     @Test
+    fun `预编译规则逐项回放oracle并与原始列表隔离`() {
+        oracleCases().forEach { case ->
+            val input = case.rules.map { (source, target) -> RedirectRule(source, target) }
+                .toMutableList()
+            val compiled = MountPlanDeriver.compile(input)
+            input.clear()
+            assertEquals(case.name, case.mountedPath, compiled.resolveMountedPath(case.path))
+        }
+    }
+
+    @Test
+    fun `预编译规则过滤脏项且非规范查询透传`() {
+        val compiled = MountPlanDeriver.compile(
+            listOf(RedirectRule("/first", "/visible"), RedirectRule("/invalid/", "/visible"))
+        )
+        assertEquals("/first/file", compiled.resolveMountedPath("/visible/file"))
+        assertEquals("/visible//file", compiled.resolveMountedPath("/visible//file"))
+        assertEquals(null, compiled.aliasesForBackingPath("/visible//file"))
+        assertEquals(null, compiled.aliasesForBackingPath("/visible/file"))
+        assertEquals(
+            RedirectAliasClosure(listOf("/first/file", "/visible/file"), complete = true),
+            compiled.aliasesForBackingPath("/first/file"),
+        )
+    }
+
+    @Test
     fun `无命中一致透传`() {
         assertBridged(
             name = "no-match",

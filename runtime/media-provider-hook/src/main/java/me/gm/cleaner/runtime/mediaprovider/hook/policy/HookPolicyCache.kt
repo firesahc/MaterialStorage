@@ -3,6 +3,7 @@ import android.util.Log
 import me.gm.cleaner.core.common.err.ErrorCodes
 import me.gm.cleaner.core.storage.redirect.databus.DataBus
 import me.gm.cleaner.core.storage.redirect.domain.MountPlanDeriver
+import me.gm.cleaner.core.storage.redirect.domain.OrderedRedirectInterpreter.CompiledRules
 import me.gm.cleaner.core.storage.redirect.domain.OrderedRedirectInterpreter.isCanonicalAbsolutePath
 import me.gm.cleaner.core.storage.redirect.domain.RedirectRule
 import me.gm.cleaner.runtime.mediaprovider.hook.bridge.HookDataBusBridge
@@ -19,8 +20,7 @@ import me.gm.cleaner.core.storage.redirect.databus.DataBusProtocol
  *
  * ## 缓存内容
  * - **ReadOnlyCache**：packageName → Set<path>，来自 read_only.json 快照
- * - **RuleCache**：packageName → userId → 规则对，来自 redirect_policy.json 快照，
- *   经 [MountPlanDeriver] 解释，不再持有旧 MountRules
+ * - **RuleCache**：packageName → userId → [CompiledRules]，加载快照时由 [MountPlanDeriver] 编译
  * - **ConfiguredMountPoints**：挂载点列表，来自 configured_mount_points.json 快照（推送到 native）
  *
  * ## 刷新策略
@@ -45,7 +45,7 @@ object HookPolicyCache {
 
     // ── Rule 域（含 denylist） ──
     private data class RuleHolder(
-        val data: Map<String, Map<Int, List<RedirectRule>>> = emptyMap(),
+        val data: Map<String, Map<Int, CompiledRules>> = emptyMap(),
         val denylist: Set<String> = emptySet(),
         val generation: Long = 0L,
         val publisherEpoch: String = "",
@@ -560,7 +560,7 @@ object HookPolicyCache {
     /** MediaStore 已解析的文件按实际用户选择重定向规则，匹配只读规则时再归一化用户。 */
     fun isReadOnlyForMediaFile(packageName: String, path: String): Boolean {
         if (!isCanonicalAbsolutePath(path)) return false
-        val redirects = rule.data[packageName]?.get(extractUserIdFromPath(path)).orEmpty()
+        val redirects = rule.data[packageName]?.get(extractUserIdFromPath(path))
         return readOnlyPolicyCache.isReadOnly(packageName, path, redirects)
     }
 
@@ -590,7 +590,7 @@ object HookPolicyCache {
         val snapshot = rule
         val userRules = snapshot.data[packageName] ?: return null
         val rules = userRules[userId] ?: return null
-        return MountPlanDeriver.resolveMountedPath(rules, path)
+        return rules.resolveMountedPath(path)
     }
 
     /** 检查指定包是否在 denylist 中。 */
@@ -643,14 +643,48 @@ object HookPolicyCache {
                     "currentEpoch=${current.publisherEpoch} currentGeneration=${current.generation})")
             return
         }
-        val newCache = mutableMapOf<String, Map<Int, List<RedirectRule>>>()
+        val newCache = compileRedirectRules(root)
+
+        // 解析 denylist：缺席则沿用当前域快照，保持 copy-on-write 原子发布。
+        val denyArr = root.optJSONArray("denylist")
+        val newDenylist = if (denyArr != null) {
+            val denySet = mutableSetOf<String>()
+            for (i in 0 until denyArr.length()) {
+                denySet.add(denyArr.getString(i))
+            }
+            denySet.toSet()
+        } else {
+            current.denylist
+        }
+
+        rule = RuleHolder(
+            data = newCache,
+            denylist = newDenylist,
+            generation = generation,
+            publisherEpoch = publisherEpoch,
+            revision = revision,
+        )
+        NativeHookStatus.markRedirectPolicyApplied(
+            revision, generation, newCache.isNotEmpty(), publisherEpoch,
+        )
+
+        // 解析偏好标记；native 侧应用由挂载点全量刷新（commitPolicy）统一原子完成。
+        preferences = PolicyPreferencesParser.parse(json)
+
+        Log.i(TAG, "loadRedirectPolicy: loaded redirect_policy, generation=$generation, " +
+                "packages=${rule.data.size}, users=${rule.data.values.sumOf { it.size }}")
+    }
+
+    /** 每次从完整快照构建，编译过程中不修改已发布的规则。 */
+    internal fun compileRedirectRules(root: JSONObject): Map<String, Map<Int, CompiledRules>> {
+        val newCache = mutableMapOf<String, Map<Int, CompiledRules>>()
         val rulesObj = root.optJSONObject("storageRedirectRules")
         if (rulesObj != null) {
             for (pkg in rulesObj.keys()) {
                 val userObj = rulesObj.optJSONObject(pkg)
                 if (userObj == null) continue
 
-                val userCache = mutableMapOf<Int, List<RedirectRule>>()
+                val userCache = mutableMapOf<Int, CompiledRules>()
                 for (userKey in userObj.keys()) {
                     val userId = userKey.toIntOrNull() ?: continue
                     val rulesArr = userObj.optJSONArray(userKey)
@@ -670,43 +704,16 @@ object HookPolicyCache {
                         }
                     }
                     if (zipped.isNotEmpty()) {
-                        userCache[userId] = zipped
+                        userCache[userId] = MountPlanDeriver.compile(zipped)
                     }
                 }
                 if (userCache.isNotEmpty()) {
-                    newCache[pkg] = userCache
+                    newCache[pkg] = userCache.toMap()
                 }
             }
         }
 
-        // 解析 denylist：缺席则沿用当前域快照，保持 copy-on-write 原子发布。
-        val denyArr = root.optJSONArray("denylist")
-        val newDenylist = if (denyArr != null) {
-            val denySet = mutableSetOf<String>()
-            for (i in 0 until denyArr.length()) {
-                denySet.add(denyArr.getString(i))
-            }
-            denySet.toSet()
-        } else {
-            current.denylist
-        }
-
-        rule = RuleHolder(
-            data = newCache.toMap(),
-            denylist = newDenylist,
-            generation = generation,
-            publisherEpoch = publisherEpoch,
-            revision = revision,
-        )
-        NativeHookStatus.markRedirectPolicyApplied(
-            revision, generation, newCache.isNotEmpty(), publisherEpoch,
-        )
-
-        // 解析偏好标记；native 侧应用由挂载点全量刷新（commitPolicy）统一原子完成。
-        preferences = PolicyPreferencesParser.parse(json)
-
-        Log.i(TAG, "loadRedirectPolicy: loaded redirect_policy, generation=$generation, " +
-                "packages=${rule.data.size}, users=${rule.data.values.sumOf { it.size }}")
+        return newCache.toMap()
     }
 }
 

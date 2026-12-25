@@ -27,6 +27,10 @@ data class RuntimeMountPlan(
  */
 object MountPlanDeriver {
 
+    /** 适用于同一份快照上的重复查询，保留顺序、重复项和 PRESERVE。 */
+    fun compile(rules: List<RedirectRule>): OrderedRedirectInterpreter.CompiledRules =
+        OrderedRedirectInterpreter.CompiledRules(toOrderedRules(rules.map { it.source to it.target }))
+
     fun derive(
         packageName: String,
         userId: Int,

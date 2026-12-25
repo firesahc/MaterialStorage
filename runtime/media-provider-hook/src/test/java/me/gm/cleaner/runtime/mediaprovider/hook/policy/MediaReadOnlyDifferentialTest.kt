@@ -1,5 +1,6 @@
 package me.gm.cleaner.runtime.mediaprovider.hook.policy
 
+import me.gm.cleaner.core.storage.redirect.domain.MountPlanDeriver
 import me.gm.cleaner.core.storage.redirect.domain.RedirectRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,7 +33,7 @@ class MediaReadOnlyDifferentialTest {
 
     @Test
     fun `多用户媒体路径先按实际用户解释再统一按零用户匹配`() {
-        val mappings = listOf(RedirectRule("$work/Pictures", "$work/Public"))
+        val mappings = MountPlanDeriver.compile(listOf(RedirectRule("$work/Pictures", "$work/Public")))
         val file = "$work/Pictures/a.jpg"
         assertFalse(snapshot.isReadOnly(pkg, file, mappings))
         val agreed = snapshot.copy(data = mapOf(pkg to rules + "$owner/Public"))
@@ -42,10 +43,10 @@ class MediaReadOnlyDifferentialTest {
 
     @Test
     fun `多个别名不通过任一命中扩大原始路径的只读范围`() {
-        val mappings = listOf(
+        val mappings = MountPlanDeriver.compile(listOf(
             RedirectRule("/backing", "/left"),
             RedirectRule("/backing", "/right"),
-        )
+        ))
         fun matches(vararg paths: String) = snapshot.copy(data = mapOf(pkg to paths.toSet()))
             .isReadOnly(pkg, "/backing/file", mappings)
         assertFalse(matches("/left", "/right"))
@@ -55,10 +56,10 @@ class MediaReadOnlyDifferentialTest {
 
     @Test
     fun `顺序解释过滤被 PRESERVE 覆盖的反向候选`() {
-        val mappings = listOf(
+        val mappings = MountPlanDeriver.compile(listOf(
             RedirectRule("$work/Pictures", "$work/Public"),
             RedirectRule("$work/Public", "$work/Public"),
-        )
+        ))
         assertTrue(snapshot.isReadOnly(pkg, "$work/Pictures/a.jpg", mappings))
     }
 
@@ -66,9 +67,9 @@ class MediaReadOnlyDifferentialTest {
     fun `媒体路径不能再次当作重定向输入或依赖不完整的别名闭包`() {
         val file = "$work/Pictures/a.jpg"
         val nonTerminal = listOf(RedirectRule("$work/Backing", "$work/Pictures"))
-        assertFalse(snapshot.isReadOnly(pkg, file, nonTerminal))
+        assertFalse(snapshot.isReadOnly(pkg, file, MountPlanDeriver.compile(nonTerminal)))
         val aliases = List(256) { RedirectRule("$work/Pictures", "$work/Alias$it") }
         val allProtected = snapshot.copy(data = mapOf(pkg to setOf(owner)))
-        assertFalse(allProtected.isReadOnly(pkg, file, aliases))
+        assertFalse(allProtected.isReadOnly(pkg, file, MountPlanDeriver.compile(aliases)))
     }
 }
