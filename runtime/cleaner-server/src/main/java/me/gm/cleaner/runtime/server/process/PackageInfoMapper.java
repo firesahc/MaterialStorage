@@ -5,6 +5,7 @@ import static me.gm.cleaner.core.common.AndroidFilesystemConfig.AID_APP_START;
 import android.content.pm.ComponentInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.ArrayMap;
 import android.util.Log;
@@ -79,6 +80,8 @@ public class PackageInfoMapper {
             if (sInitialized) {
                 return;
             }
+            final long start = SystemClock.elapsedRealtime();
+            int componentQueries = 0;
             // 全部先建在局部变量上，填充完成后一次性发布，最后再置位 sInitialized。
             final var uidToSrPackageNames = new SparseArray<String>();
             final var uidToPackageNames = new SparseArray<String>();
@@ -105,7 +108,7 @@ public class PackageInfoMapper {
                     }
                     installedTotal += installed.size();
                     for (final var pi : installed) {
-                        putMappings(pi, userId, srPackages, uidToSrPackageNames, uidToPackageNames,
+                        componentQueries += putMappings(pi, userId, srPackages, uidToSrPackageNames, uidToPackageNames,
                                 sharedUserIdEnabledUidToProcessNamesToPackageName,
                                 processNameToSystemSrPackageNames, processNameToSystemPackageNames,
                                 logFormatAppPrincipalNamesToUid);
@@ -136,7 +139,7 @@ public class PackageInfoMapper {
                         if (pi == null) {
                             targetedOk = false;
                         } else {
-                            putMappings(pi, userId, srPackages, uidToSrPackageNames, uidToPackageNames,
+                            componentQueries += putMappings(pi, userId, srPackages, uidToSrPackageNames, uidToPackageNames,
                                     sharedUserIdEnabledUidToProcessNamesToPackageName,
                                     processNameToSystemSrPackageNames, processNameToSystemPackageNames,
                                     logFormatAppPrincipalNamesToUid);
@@ -163,17 +166,28 @@ public class PackageInfoMapper {
             sFullOk = fullOk;
             sTargetedOk = targetedOk;
             sInitialized = true;
-            Log.i(TAG, "package maps built: sr=" + srPackages.size()
+            Log.i(TAG, "package maps built: elapsedMs=" + (SystemClock.elapsedRealtime() - start)
+                    + " installed=" + installedTotal + " componentQueries=" + componentQueries
+                    + " sr=" + srPackages.size()
                     + " srUids=" + uidToSrPackageNames.size()
                     + " principalNames=" + logFormatAppPrincipalNamesToUid.size());
         }
+    }
+
+    enum Mapping { UID, SHARED_PROCESS, SYSTEM_PROCESS, SKIP }
+
+    // 只有以进程名建索引的包才需要额外跨进程读取全部组件。
+    static Mapping mappingFor(int uid, String sharedUserId, boolean redirected) {
+        if (RuntimeFileUtils.INSTANCE.toAppId(uid) < AID_APP_START) return Mapping.SYSTEM_PROCESS;
+        if (sharedUserId == null || sharedUserId.isEmpty()) return Mapping.UID;
+        return redirected ? Mapping.SHARED_PROCESS : Mapping.SKIP;
     }
 
     /**
      * 单个包的映射登记。第一遍与第二遍共用（含 sharedUserId 分支与重定向判定优先级），
      * 只是把包信息换成入参传入。
      */
-    private static void putMappings(
+    private static int putMappings(
             final PackageInfo pi,
             final int userId,
             final Set<String> srPackages,
@@ -186,40 +200,30 @@ public class PackageInfoMapper {
         // 单个包信息异常不得中断整张映射表的构建，
         // 否则 sInitialized 永远为假，后续每次调用都会重跑并重复失败。
         if (pi == null || pi.applicationInfo == null) {
-            return;
+            return 0;
         }
         final var uid = pi.applicationInfo.uid;
         final var packageName = pi.packageName;
         final var sr = srPackages.contains(packageName);
-        final var processNames = getProcessNames(packageName, userId);
-        if (RuntimeFileUtils.INSTANCE.toAppId(uid) >= AID_APP_START) {
-            // 用户应用用 uid 反查包名，启用 sharedUserId 的改用进程名区分。
-            if (TextUtils.isEmpty(pi.sharedUserId)) {
-                if (sr) {
-                    uidToSrPackageNames.put(uid, packageName);
-                } else {
-                    uidToPackageNames.put(uid, packageName);
-                }
-            } else if (sr) {
-                var processNameToPackageName =
-                        sharedUserIdEnabledUidToProcessNamesToPackageName.get(uid);
-                if (processNameToPackageName == null) {
-                    processNameToPackageName = new ArrayMap<>(processNames.size());
+        final var mapping = mappingFor(uid, pi.sharedUserId, sr);
+        if (mapping == Mapping.SKIP) return 0;
+        if (mapping == Mapping.UID) {
+            (sr ? uidToSrPackageNames : uidToPackageNames).put(uid, packageName);
+        } else {
+            final var processNames = getProcessNames(packageName, userId);
+            if (mapping == Mapping.SHARED_PROCESS) {
+                var byProcess = sharedUserIdEnabledUidToProcessNamesToPackageName.get(uid);
+                if (byProcess == null) {
+                    byProcess = new ArrayMap<>(processNames.size());
+                    sharedUserIdEnabledUidToProcessNamesToPackageName.put(uid, byProcess);
                 }
                 for (final var processName : processNames) {
-                    processNameToPackageName.put(processName, packageName);
+                    byProcess.put(processName, packageName);
                 }
-                sharedUserIdEnabledUidToProcessNamesToPackageName.put(
-                        uid, processNameToPackageName);
-            }
-        } else {
-            // 系统应用用进程名反查包名。
-            if (sr) {
-                processNames.forEach(processName ->
-                        processNameToSystemSrPackageNames.put(processName, packageName));
             } else {
-                processNames.forEach(processName ->
-                        processNameToSystemPackageNames.put(processName, packageName));
+                final var byProcess = sr ? processNameToSystemSrPackageNames
+                        : processNameToSystemPackageNames;
+                processNames.forEach(processName -> byProcess.put(processName, packageName));
             }
         }
         // 主体名格式如 u0a123，统一去掉下划线后再建索引，保证查表口径一致。
@@ -229,6 +233,7 @@ public class PackageInfoMapper {
                     .replace("_", "");
             logFormatAppPrincipalNamesToUid.put(logFormatAppPrincipalName, uid);
         }
+        return mapping == Mapping.UID ? 0 : 1;
     }
 
     /**
