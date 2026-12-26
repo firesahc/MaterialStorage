@@ -5,6 +5,7 @@ import me.gm.cleaner.core.storage.redirect.domain.RedirectRule
 import me.gm.cleaner.core.storage.redirect.domain.RuntimeBehaviorPolicy
 import me.gm.cleaner.core.storage.redirect.domain.RuntimeStoragePolicy
 import me.gm.cleaner.runtime.server.vfs.mount.ProcessExitChecks
+import me.gm.cleaner.runtime.server.process.RecoveredStart.Evidence
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -47,13 +48,36 @@ class RecoveredStartTest {
         }
     }
 
+    @Test fun onlyMissingSecondaryPidAllowsIndependentVerification() {
+        val owners = listOf(pkg)
+        assertEquals(Evidence.PROC, request.resolve(0, false, owners) { Evidence.PROC })
+        assertEquals(Evidence.AMS, request.resolve(1, true, owners) { error("unexpected") })
+        for (count in 1..2) {
+            assertEquals(Evidence.CONFLICT, request.resolve(count, false, owners) { error("unexpected") })
+        }
+        assertEquals(Evidence.CONFLICT, request.resolve(0, false, owners + "other") { error("unexpected") })
+        val primary = RecoveredStart(key.copy(uid = 1027), pkg, pkg, users)
+        assertEquals(Evidence.PENDING, primary.resolve(0, false, owners) { error("unexpected") })
+    }
+
+    @Test fun requiresCompleteFirstArgumentWithinReadBytes() {
+        val bytes = "$pkg\u0000extra".toByteArray()
+        assertTrue(request.matchesCommand(bytes, bytes.size))
+        assertFalse(request.matchesCommand(bytes, pkg.length))
+        assertFalse(request.matchesCommand(bytes, -1))
+        for (name in listOf("$pkg:sub", "$pkg ", "other", pkg.dropLast(1))) {
+            val other = "$name\u0000".toByteArray()
+            assertFalse(request.matchesCommand(other, other.size))
+        }
+    }
+
     @Test fun activeOwnerCannotStandInForUnmountedClone() {
         assertTrue(request.userActive())
         users.remove(999)
         assertFalse(request.userActive())
     }
 
-    @Test fun recordOnlyHonorsBpfAndDenylist() {
+    @Test fun recordOnlyHonorsBpfAndExcludedPackages() {
         val behavior = RuntimeBehaviorPolicy(recordSharedStorage = true, recordExternalAppSpecificStorage = true)
         val policy = RedirectPolicySnapshot(behavior = behavior)
         assertTrue(RecoveredStart.needed(pkg, 999, policy, false))

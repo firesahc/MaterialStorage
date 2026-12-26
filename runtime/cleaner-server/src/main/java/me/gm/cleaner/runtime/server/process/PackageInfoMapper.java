@@ -291,13 +291,32 @@ public class PackageInfoMapper {
         return CACHE.current().lookup(uid, processName, true);
     }
 
-    private static List<String> getProcessNames(String packageName, int userId) {
-        final var processNames = new ArrayList<String>();
-        final var pi = SystemService.getPackageInfoNoThrow(packageName,
+    // 直接核验当前用户的包声明，不使用按进程名反查的全局缓存。
+    static Boolean declaresProcess(String packageName, int userId, int uid, String processName) {
+        final var app = SystemService.getApplicationInfoNoThrow(packageName, 0, userId);
+        if (app == null) return null;
+        if (app.uid != uid || !packageName.equals(app.packageName)) return false;
+        if (processName.equals(app.processName)) return true;
+        final var pi = packageWithComponents(packageName, userId);
+        if (pi == null || pi.applicationInfo == null) return null;
+        return pi.applicationInfo.uid == uid && packageName.equals(pi.packageName)
+                && componentProcessNames(pi).contains(processName);
+    }
+
+    private static PackageInfo packageWithComponents(String packageName, int userId) {
+        return SystemService.getPackageInfoNoThrow(packageName,
                 PackageManager.GET_ACTIVITIES |
                         PackageManager.GET_RECEIVERS |
                         PackageManager.GET_SERVICES |
                         PackageManager.GET_PROVIDERS, userId);
+    }
+
+    private static List<String> getProcessNames(String packageName, int userId) {
+        return componentProcessNames(packageWithComponents(packageName, userId));
+    }
+
+    private static List<String> componentProcessNames(PackageInfo pi) {
+        final var processNames = new ArrayList<String>();
         if (pi != null) {
             for (final var components : new ComponentInfo[][]{
                     pi.activities, pi.receivers, pi.services, pi.providers}) {
