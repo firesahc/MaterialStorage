@@ -30,6 +30,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -40,8 +42,19 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
 
+      - uses: android-actions/setup-android@v3
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Release toolchain
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+
       - name: main.jar anchor-class gate
         run: ./gradlew :app:buildXposedMainJar --no-daemon --console=plain
 
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --no-daemon --console=plain
+
+      - name: Verify minified APK and Release lint
+        run: ./gradlew :app:verifyReleaseApk :app:lintRelease --no-daemon --console=plain

@@ -78,21 +78,22 @@ android {
     packagingOptions.resources {
         excludes += ['/META-INF/**', '/kotlin/**', '/org/**', '/okhttp3/**']
     }
-    // https://developer.android.com/reference/tools/gradle-api/4.1/com/android/build/api/dsl/LintOptions
-    lint {
-        checkReleaseBuilds false
-    }
     namespace 'me.gm.cleaner'
 }
 
 // ── Xposed 模块 main.jar 自动构建 ──────────────────────────────────
 // 将 MediaProvider Hook runtime 及必要依赖通过 d8 转为 DEX，打包为 main.jar，
-// 输出到 build/generated/xposed/<variant>/ 并经由 Variant API 注册为
+// 输出到各变体的构建目录并经由 Variant API 注册为
 // generated assets，随 mergeAssets 自动打进 APK。
 // 要点：不写源码目录（git 干净）；不猜任务名（无 whenTaskAdded）；
 // 按 variant 取 classes.jar（release 不再错配 debug 类）。
 // 任务名 buildXposedMainJar（debug）被 CI 锚点门禁直接引用，保持不变。
 // ─────────────────────────────────────────────────────────────────
+abstract class XposedAssetsTask extends DefaultTask {
+    @OutputDirectory
+    abstract DirectoryProperty getAssetsDirectory()
+}
+
 def registerXposedMainJar(String variant) {
     def capitalized = variant.substring(0, 1).toUpperCase() + variant.substring(1)
     def taskName = variant == 'debug' ? 'buildXposedMainJar' : "buildXposedMainJar${capitalized}"
@@ -100,12 +101,7 @@ def registerXposedMainJar(String variant) {
     def xposedRuntimeModules = rootProject.ext.xposedRuntimeModules
     def sdkDir = android.sdkDirectory
     def androidJar = "${sdkDir}/platforms/android-${android.compileSdk}/android.jar"
-    // 普通 File 声明输出（outputs.file 保持与原实现相同的声明方式）
-    def outJarFile = new File(project.buildDir, "generated/xposed/${variant}/main.jar")
-    // AGP 要求 wiredWith 返回 DirectoryProperty：用懒属性承载输出目录
-    def outDirProp = objects.directoryProperty()
-    outDirProp.set(layout.buildDirectory.dir("generated/xposed/${variant}"))
-    return tasks.register(taskName) {
+    return tasks.register(taskName, XposedAssetsTask) {
         description = "构建 Xposed 模块 main.jar（${variant}，d8 + zip）"
         group = 'MaterialStorage'
 
@@ -123,7 +119,6 @@ def registerXposedMainJar(String variant) {
         inputs.property('xposedRuntimeAnchorClasses') {
             rootProject.ext.xposedRuntimeAnchorClasses.toString()
         }
-        outputs.file outJarFile
 
         doLast {
             def mainJarInputFiles = mainJarInputs.collect { file(it) }
@@ -143,7 +138,7 @@ def registerXposedMainJar(String variant) {
             }
 
             // 临时目录
-            def tmpDir = layout.buildDirectory.dir('tmp/mainjar').get().asFile
+            def tmpDir = layout.buildDirectory.dir("tmp/mainjar/$variant").get().asFile
             delete tmpDir
             tmpDir.mkdirs()
             def dexDir = new File(tmpDir, 'dex')
@@ -158,22 +153,25 @@ def registerXposedMainJar(String variant) {
                         *mainJarInputFiles.collect { it.path }
             }
 
+            def dexFiles = dexDir.listFiles().findAll { it.name.endsWith('.dex') }.sort { it.name }
             def dexFile = new File(dexDir, 'classes.dex')
             if (!dexFile.exists()) {
                 throw new GradleException("d8 转换失败，classes.dex 未生成")
             }
 
             // Step 2: 将 classes.dex 打包为 main.jar（输出到 build 目录）
-            def outDirFile = outDirProp.get().asFile
+            def outDirFile = assetsDirectory.get().asFile
             outDirFile.mkdirs()
             def outputFile = new File(outDirFile, 'main.jar')
             outputFile.delete()
 
             outputFile.withOutputStream { out ->
                 def zipOut = new java.util.zip.ZipOutputStream(out)
-                zipOut.putNextEntry(new java.util.zip.ZipEntry('classes.dex'))
-                zipOut << dexFile.bytes
-                zipOut.closeEntry()
+                dexFiles.each { dex ->
+                    zipOut.putNextEntry(new java.util.zip.ZipEntry(dex.name))
+                    zipOut << dex.bytes
+                    zipOut.closeEntry()
+                }
                 zipOut.close()
             }
 
@@ -187,10 +185,6 @@ def registerXposedMainJar(String variant) {
             // 逐模块校验标志性类已进入 DEX，防止打包清单漂移导致
             // Hook 进程 NoClassDefFoundError 整体失效（该故障发生在
             // 运行时可观测体系生效之前，必须在构建期拦截）。
-            def dexFiles = dexDir.listFiles().findAll { it.name.endsWith('.dex') }
-            if (dexFiles.isEmpty()) {
-                throw new GradleException("main.jar 门禁失败：DEX 文件不存在")
-            }
             def dexBuffer = new java.io.ByteArrayOutputStream()
             dexFiles.each { dexBuffer.write(it.bytes) }
             def dexText = new String(dexBuffer.toByteArray(), java.nio.charset.StandardCharsets.US_ASCII)
@@ -212,23 +206,19 @@ def registerXposedMainJar(String variant) {
 def debugMainJarTask = registerXposedMainJar('debug')
 def releaseMainJarTask = registerXposedMainJar('release')
 
-// 经由 Variant API 把生成目录注册为 assets：mergeAssets 自动消费，
-// 不再按任务名字符串挂接（删除 whenTaskAdded 猜测）。
-// 显式接线：AGP 在脚本求值之后才创建 variant 任务，直接 named() 会
-// “任务不存在”；改用 matching + configureEach 延迟到任务具现时挂接。
-// 名字是 AGP 稳定契约里的精确全称（非前后缀通配）：未来若更名，
-// 这里的精确匹配自然失效为“无接线”，而 merge 任务输入指纹会因缺失
-// main.jar 导致 APK 体积断言失败——fail-loud，不静默。
-// 生成目录同时声明为对应 variant 的 assets srcDir，保证增量指纹正确。
-def debugAssets = android.sourceSets.debug.assets
-debugAssets.srcDir layout.buildDirectory.dir('generated/xposed/debug')
-def releaseAssets = android.sourceSets.release.assets
-releaseAssets.srcDir layout.buildDirectory.dir('generated/xposed/release')
-tasks.matching { it.name == 'mergeDebugAssets' }.configureEach {
-    dependsOn debugMainJarTask
+// 同时传递生成目录和生产任务，保证资源合并、Lint 都能追踪依赖。
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    def producer = variant.buildType == 'debug' ? debugMainJarTask : releaseMainJarTask
+    variant.sources.assets.addGeneratedSourceDirectory(producer) { it.assetsDirectory }
 }
-tasks.matching { it.name == 'mergeReleaseAssets' }.configureEach {
-    dependsOn releaseMainJarTask
+
+tasks.register('verifyReleaseApk', Exec) {
+    group = 'verification'
+    description = '校验混淆后 APK 的启动、Hook、JNI 和跨进程契约'
+    dependsOn 'assembleRelease'
+    def apk = layout.buildDirectory.file("outputs/apk/release/MaterialStorage_${rootProject.ext.versionName}-release.apk")
+    def python = System.getProperty('os.name').startsWith('Windows') ? 'python' : 'python3'
+    commandLine python, '-X', 'utf8', rootProject.file('scripts/gates/verify_release_apk.py'), apk.get().asFile
 }
 
 dependencies {
