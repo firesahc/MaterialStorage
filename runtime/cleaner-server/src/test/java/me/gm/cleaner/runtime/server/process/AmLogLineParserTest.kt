@@ -118,4 +118,21 @@ class AmLogLineParserTest {
             ),
         )
     }
+
+    @Test
+    fun 未解析UID的NFC启动和退出事件均不可投递() {
+        val proc = "17320:com.android.nfc/u999s1027"
+        val start = ActivityManagerLogsObserver.parseStartProcLine(
+            "$startTag $proc for broadcast {com.android.nfc/com.android.nfc.NfcBootCompletedReceiver}",
+            startTag,
+        )
+        val kill = ActivityManagerLogsObserver.parseKillingLine(
+            "$killingTag $proc (adj 0): stop", killingTag, phantom,
+        )
+        for (event in listOf(requireNotNull(start), requireNotNull(kill))) {
+            assertEquals("u999s1027", event.principal)
+            assertEquals(false, ProcessKey.accepts(event.pid, -1))
+            assertEquals(true, ProcessKey.accepts(event.pid, 99901027))
+        }
+    }
 }

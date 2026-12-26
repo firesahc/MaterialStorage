@@ -140,6 +140,7 @@ public class PackageInfoMapper {
 
     // 只有以进程名建索引的包才需要额外跨进程读取全部组件。
     static Mapping mappingFor(int uid, String sharedUserId, boolean redirected) {
+        if (uid < 0) return Mapping.SKIP;
         if (RuntimeFileUtils.INSTANCE.toAppId(uid) < AID_APP_START) return Mapping.SYSTEM_PROCESS;
         if (sharedUserId == null || sharedUserId.isEmpty()) return Mapping.UID;
         return redirected ? Mapping.SHARED_PROCESS : Mapping.SKIP;
@@ -211,6 +212,7 @@ public class PackageInfoMapper {
     }
 
     public static String getSrPackageName(int uid, String processName) {
+        if (uid < 0) return null;
         return CACHE.current().lookup(uid, processName, false);
     }
 
@@ -285,6 +287,7 @@ public class PackageInfoMapper {
 
     // getPackageStatus()、remountAll() 使用：进程号加读到的 uid 再到包名。
     public static String getPackageName(int uid, String processName) {
+        if (uid < 0) return null;
         return CACHE.current().lookup(uid, processName, true);
     }
 

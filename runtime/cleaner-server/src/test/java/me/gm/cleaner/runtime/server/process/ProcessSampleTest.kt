@@ -73,4 +73,26 @@ class ProcessSampleTest {
         assertEquals(live, live.forQuery(setOf(fresh)))
         assertEquals(live, live.forQuery(null))
     }
+
+    @Test fun invalidRequestsCannotRetryOrInvalidateLiveRecords() {
+        for (bad in listOf(key.copy(pid = 0), key.copy(pid = -1), key.copy(uid = -1))) {
+            assertFalse(ProcessKey.accepts(bad.pid, bad.uid))
+            assertFalse(bad.valid)
+            val result = ProcessSample.classify(bad.pid, bad.uid, longArrayOf(host.toLong(), key.start))
+            assertFalse(result.invalidates(key))
+        }
+        assertFalse(key.copy(start = 0).valid)
+        assertFalse(key.copy(start = -1).valid)
+    }
+
+    @Test fun temporaryReadFailurePreservesValidMultiUserRequest() {
+        for (uid in listOf(0, 1027, 10273, 99901027, 99910273)) {
+            val expected = key.copy(uid = uid)
+            assertTrue(expected.valid)
+            val missing = sample(-1, expected = uid)
+            assertSame(ProcessSample.Unavailable, missing)
+            assertFalse(missing.invalidates(expected))
+            assertEquals(ProcessSample.Live(expected), sample(uid, expected = uid))
+        }
+    }
 }

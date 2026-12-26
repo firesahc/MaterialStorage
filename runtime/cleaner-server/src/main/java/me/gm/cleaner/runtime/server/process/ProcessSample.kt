@@ -4,7 +4,15 @@ import me.gm.cleaner.core.common.RuntimeFileUtils
 import me.gm.cleaner.core.common.RuntimeFileUtils.isIsolatedUid
 
 /** 进程登记、延迟重试与状态采样使用同一身份，PID 单独不能跨时间使用。 */
-internal data class ProcessKey(val pid: Int, val uid: Int, val start: Long)
+internal data class ProcessKey(val pid: Int, val uid: Int, val start: Long) {
+    val valid: Boolean get() = accepts(pid, uid) && start > 0
+
+    companion object {
+        // 请求本身缺少身份时，重复采样也无法修复传入的 PID 或 UID。
+        @JvmStatic
+        fun accepts(pid: Int, uid: Int): Boolean = pid > 0 && uid >= 0
+    }
+}
 
 internal sealed interface ProcessSample {
     data class Live(val key: ProcessKey) : ProcessSample
@@ -32,7 +40,7 @@ internal sealed interface ProcessSample {
             classify(pid, expectedUid, RuntimeFileUtils.processIdentity(pid, awaitApp))
 
         fun classify(pid: Int, expectedUid: Int, raw: LongArray): ProcessSample {
-            if (pid <= 0 || expectedUid < 0 || raw.size != 2) return Unavailable
+            if (!ProcessKey.accepts(pid, expectedUid) || raw.size != 2) return Unavailable
             val uid = raw[0]
             return when {
                 // Native 已确认退出，或两次 starttime 采样不一致。

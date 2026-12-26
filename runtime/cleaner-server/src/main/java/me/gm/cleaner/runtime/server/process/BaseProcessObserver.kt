@@ -19,7 +19,8 @@ abstract class BaseProcessObserver : BaseObserver() {
     protected fun isMounterActiveForUser(userId: Int): Boolean =
         mountedStorage.contains(userId)
 
-    protected fun isMounterActiveForUid(uid: Int): Boolean = isMounterActiveForUser(uid.toUserId())
+    protected fun isMounterActiveForUid(uid: Int): Boolean =
+        uid >= 0 && isMounterActiveForUser(uid.toUserId())
 
     private fun getRunningAppProcesses(packageNames: Array<String>): List<ActivityManager.RunningAppProcessInfo> =
         SystemService.getRunningAppProcessesNoThrow().filter { procInfo ->

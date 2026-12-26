@@ -83,8 +83,13 @@ class Mounter {
         VfsRuntimePolicy.shouldMountForAllPackages()
 
     fun bindMountAsync(packageName: String, pid: Int, uid: Int) {
+        if (!ProcessKey.accepts(pid, uid)) return
         // 入队时锚定进程代次，不能让排队期间复用 PID 的同 UID 进程接收旧请求。
         val raw = RuntimeFileUtils.processIdentity(pid)
+        if (raw.size != 2 || (raw[0] >= 0 && raw[1] <= 0)) {
+            reportUnavailable()
+            return
+        }
         if (raw[0] < 0) {
             if (raw[0] == -1L) reportUnavailable() else gateRefusalCount.incrementAndGet()
             return
@@ -98,6 +103,7 @@ class Mounter {
     }
 
     fun bindMount(packageName: String, pid: Int, uid: Int): Boolean = synchronized(lock) {
+        if (!ProcessKey.accepts(pid, uid)) return false
         val sample = ProcessSample.read(pid, uid, awaitApp = true)
         sample is ProcessSample.Live && bindMountLocked(packageName, sample.key)
     }
@@ -106,6 +112,7 @@ class Mounter {
         get() = VfsRuntimePolicy.isFuseBpfEnabled()
 
     private fun bindMountLocked(packageName: String, key: ProcessKey, awaitApp: Boolean = false): Boolean {
+        if (!key.valid) return false
         val (pid, uid, start) = key
         val sample = ProcessSample.read(pid, uid, awaitApp)
         if (sample !is ProcessSample.Live || sample.key != key) {
@@ -364,6 +371,7 @@ class Mounter {
      * 使用现有的 Mounter HandlerThread，不增加新线程。
      */
     private fun scheduleMountRetryLocked(packageName: String, key: ProcessKey) {
+        if (!key.valid) return
         val pid = key.pid
         val attempt = mountRetryCount[key]?.attempt ?: 0
         if (attempt >= MAX_MOUNT_RETRIES) {

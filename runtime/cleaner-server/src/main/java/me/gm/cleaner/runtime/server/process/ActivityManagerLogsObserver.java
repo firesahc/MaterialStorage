@@ -374,6 +374,9 @@ public class ActivityManagerLogsObserver extends BaseProcessObserver {
                         mHasAmStart = true;
                     }
                     final var uid = PackageInfoMapper.getUid(parsedStart.principal);
+                    if (!ProcessKey.accepts(parsedStart.pid, uid)) {
+                        continue;
+                    }
                     // 与 BaseProcessObserver 候选资格一致：隔离进程不进挂载链。
                     if (RuntimeFileUtils.INSTANCE.isIsolatedUid(uid)) {
                         continue;
@@ -399,6 +402,9 @@ public class ActivityManagerLogsObserver extends BaseProcessObserver {
                         continue;
                     }
                     final var uid = PackageInfoMapper.getUid(parsedKilling.principal);
+                    if (!ProcessKey.accepts(parsedKilling.pid, uid)) {
+                        continue;
+                    }
                     if (!isMounterActiveForUid(uid)) {
                         continue;
                     }

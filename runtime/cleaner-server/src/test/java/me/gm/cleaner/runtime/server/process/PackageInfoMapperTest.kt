@@ -38,4 +38,14 @@ class PackageInfoMapperTest {
             }
         }
     }
+
+    @Test
+    fun 未解析UID不能按系统进程名称反查() {
+        for (uid in listOf(-1, Int.MIN_VALUE)) {
+            assertEquals(Mapping.SKIP, PackageInfoMapper.mappingFor(uid, null, true))
+            assertEquals(null, PackageInfoMapper.getPackageName(uid, "com.android.nfc"))
+            assertEquals(null, PackageInfoMapper.getSrPackageName(uid, "com.android.nfc"))
+        }
+        assertEquals(Mapping.SYSTEM_PROCESS, PackageInfoMapper.mappingFor(99901027, null, false))
+    }
 }
