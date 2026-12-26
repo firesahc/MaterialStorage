@@ -130,9 +130,8 @@ object SystemService {
 
     @JvmStatic
     fun getRunningAppProcessesNoThrow(): List<ActivityManager.RunningAppProcessInfo> {
-        val am = activityManager ?: throw RemoteException("can't get IActivityManager")
         return try {
-            return am.runningAppProcesses
+            getRunningAppProcesses()
         } catch (tr: Throwable) {
             LOGGER.w(tr, "getRunningAppProcessesNoThrow failed")
             emptyList()

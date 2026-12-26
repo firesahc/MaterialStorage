@@ -1,91 +1,46 @@
 package api
 
-import android.os.*
+import android.os.IBinder
+import android.os.IInterface
+import android.os.RemoteException
+import android.os.ServiceManager
 import api.util.Logger.LOGGER
-import java.io.FileDescriptor
 
-open class SystemServiceBinder<T : IInterface>(
-    val name: String, private val converter: (binder: IBinder) -> T
-) : IBinder {
+/** 只管理系统服务的生命周期。AIDL 必须拿到原始 Binder，供 Parcel 标记目标。 */
+internal class SystemServiceBinder<T : IInterface>(
+    private val name: String,
+    private val lookup: (String) -> IBinder? = { ServiceManager.getService(it) },
+    private val converter: (IBinder) -> T,
+) {
+    private var current: Connection? = null
 
-    private var binderCache: IBinder? = null
-    private var serviceCache: T? = null
-
-    @get:Synchronized
-    private val binder: IBinder?
-        get() = binderCache ?: ServiceManager.getService(name)?.run {
-            LOGGER.v("get service $name")
-
-            try {
-                linkToDeath({
-                    binderCache = null
-                    serviceCache = null
-                }, 0)
-
-                // save binder only if linkToDeath succeed
-                binderCache = this
-            } catch (e: Throwable) {
-                LOGGER.w(e, "linkToDeath $name failed")
+    private inner class Connection(val binder: IBinder, val service: T) : IBinder.DeathRecipient {
+        override fun binderDied() {
+            synchronized(this@SystemServiceBinder) {
+                // 死亡通知可能迟于下一次获取，即使返回同一 Binder 也只清除原连接。
+                if (current === this) current = null
             }
-            this
         }
+    }
 
+    // 不持锁执行调用方的业务事务，也不在传输层重放结果未知的操作。
     @get:Synchronized
     val service: T?
-        get() = serviceCache ?: binder?.let {
-            serviceCache = converter(this)
-            serviceCache
-        }
-
-    @Throws(RemoteException::class)
-    override fun transact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-        return binder?.run {
-            try {
-                transact(code, data, reply, flags)
-            } catch (e: DeadObjectException) {
-                LOGGER.w(e, "transact $name $code failed")
-
-                // try again when DeadObjectException
-                binderCache = null
-
-                binder?.transact(code, data, reply, flags)
+        get() {
+            current?.let {
+                if (it.binder.isBinderAlive) return it.service
+                current = null
             }
-        } ?: false
-    }
-
-    @Throws(RemoteException::class)
-    override fun getInterfaceDescriptor(): String? {
-        return binder?.interfaceDescriptor
-    }
-
-    override fun pingBinder(): Boolean {
-        return binder?.pingBinder() ?: false
-    }
-
-    override fun isBinderAlive(): Boolean {
-        return binder?.isBinderAlive ?: false
-    }
-
-    override fun queryLocalInterface(descriptor: String): IInterface? {
-        return binder?.queryLocalInterface(descriptor)
-    }
-
-    @Throws(RemoteException::class)
-    override fun dump(fd: FileDescriptor, args: Array<String>?) {
-        binder?.dump(fd, args)
-    }
-
-    @Throws(RemoteException::class)
-    override fun dumpAsync(fd: FileDescriptor, args: Array<String>?) {
-        binder?.dumpAsync(fd, args)
-    }
-
-    @Throws(RemoteException::class)
-    override fun linkToDeath(recipient: IBinder.DeathRecipient, flags: Int) {
-        binder?.linkToDeath(recipient, flags)
-    }
-
-    override fun unlinkToDeath(recipient: IBinder.DeathRecipient, flags: Int): Boolean {
-        return binder?.unlinkToDeath(recipient, flags) ?: false
-    }
+            val binder = lookup(name) ?: return null
+            val next = Connection(binder, converter(binder))
+            try {
+                binder.linkToDeath(next, 0)
+            } catch (e: RemoteException) {
+                LOGGER.w(e, "linkToDeath $name failed")
+                return null
+            }
+            if (!binder.isBinderAlive) return null
+            current = next
+            return next.service
+        }
 }
