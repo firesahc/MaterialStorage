@@ -90,3 +90,14 @@
 -dontwarn org.openjsse.javax.net.ssl.SSLParameters
 -dontwarn org.openjsse.javax.net.ssl.SSLSocket
 -dontwarn org.openjsse.net.ssl.OpenJSSE
+
+# app_process 按固定类名启动，entry 由系统 ClassLoader 反射调用。
+-keep class me.gm.cleaner.runtime.server.CleanerServerLoader {
+    public static void main(java.lang.String[]);
+    public static void entry(java.lang.String[]);
+}
+# assets/xposed_init 是框架加载入口，独立 main.jar 不能替代 APK 中的定义。
+-keep class me.gm.cleaner.runtime.mediaprovider.hook.XposedInit {
+    public <init>();
+    public void handleLoadPackage(de.robv.android.xposed.callbacks.XC_LoadPackage$LoadPackageParam);
+}
