@@ -31,7 +31,7 @@ internal fun resolveAssociations(
     return PackageAssociations(matching { it.sharedId }, matching { it.process })
 }
 
-private fun PackageInfo.identity() = PackageIdentity(
+internal fun PackageInfo.identity() = PackageIdentity(
     packageName, applicationInfo.uid, sharedUserId, applicationInfo.processName,
 )
 

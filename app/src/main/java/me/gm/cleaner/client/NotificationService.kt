@@ -4,19 +4,20 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.net.Uri
 import android.os.IBinder
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.gm.cleaner.BuildConfig.APPLICATION_ID
 import me.gm.cleaner.R
 import me.gm.cleaner.client.ui.storageredirect.MountWizard
@@ -25,9 +26,6 @@ import me.gm.cleaner.dao.RootPreferences
 import me.gm.cleaner.dao.ServiceMoreOptionsPreferences
 import me.gm.cleaner.core.config.ConfiguredPolicyStoreProvider
 import me.gm.cleaner.core.config.ServicePreferences
-import me.gm.cleaner.core.config.getPackageSrZipped
-import me.gm.cleaner.core.config.removeRedirectRules
-import me.gm.cleaner.core.config.replaceRedirectRules
 import me.gm.cleaner.net.OnlineAppCategory
 import me.gm.cleaner.net.UpdateChecker
 import me.gm.cleaner.net.NOTIFICATION_CHANNEL
@@ -47,7 +45,7 @@ class NotificationService : Service() {
         intent ?: return super.onStartCommand(intent, flags, startId)
         if (intent.hasExtra(Intent.EXTRA_INTENT)) {
             /** from [ServerBridgeActivity] */
-            onReceive(this, intent.getParcelableExtraCompat(Intent.EXTRA_INTENT)!!)
+            intent.getParcelableExtraCompat<Intent>(Intent.EXTRA_INTENT)?.let { onReceive(this, it) }
         } else {
             /** from [android.app.Notification.actions] */
             val name = intent.getStringExtra(NAME)
@@ -74,46 +72,34 @@ class NotificationService : Service() {
                     }
                 }
 
-                NOTIFICATION_CHANNEL_ADDED_UNDO -> {
-                    val packageInfo =
-                        intent.getParcelableExtraCompat<PackageInfo>(Intent.EXTRA_PACKAGE_NAME)!!
+                NOTIFICATION_CHANNEL_ADDED_UNDO, NOTIFICATION_CHANNEL_ADDED_HIDE -> {
                     MainScope().launch(Dispatchers.IO) {
-                        val associations = queryAssociations(packageInfo)
-                        val applied = intent.getStringArrayExtra(EXTRA_APPLIED_PACKAGES)?.toList()
-                        if (associations == null || applied != associations.processPackages) {
-                            Log.w("MC/Policy", "cannot confirm linked apps for notification undo")
-                            return@launch
+                        val info = intent.getParcelableExtraCompat<PackageInfo>(Intent.EXTRA_PACKAGE_NAME)
+                        val current = info?.let { templateAssociations(it) }
+                        if (name == NOTIFICATION_CHANNEL_ADDED_UNDO) {
+                            val applied = AppliedTemplate(
+                                intent.getStringExtra(EXTRA_APPLIED_REVISION).orEmpty(),
+                                PackageAssociations(
+                                    intent.getStringArrayExtra(EXTRA_UID_PACKAGES)?.toList().orEmpty(),
+                                    intent.getStringArrayExtra(EXTRA_APPLIED_PACKAGES)?.toList().orEmpty(),
+                                ),
+                            )
+                            val result = applied.update(ConfiguredPolicyStoreProvider.instance, current)
+                            if (result?.success != true || !result.changed) {
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(this@NotificationService, R.string.template_undo_failed,
+                                        Toast.LENGTH_LONG).show()
+                                }
+                                return@launch
+                            }
+                            notifyTemplateChanged()
+                        } else {
+                            if (current == null || info == null) return@launch
+                            ServicePreferences.denylist = ServicePreferences.denylist + info.packageName
                         }
-                        val sharedProcessPackages = associations.processPackages
-                        val store = ConfiguredPolicyStoreProvider.instance
-                        val removeResult = store.updateRedirect(store.snapshots.value.redirect.revision) {
-                            it.removeRedirectRules(sharedProcessPackages)
+                        if (info != null) {
+                            NotificationManagerCompat.from(this@NotificationService).cancel(templateId(info))
                         }
-                        if (!removeResult.success) {
-                            Log.e("MC/Policy", "remove redirect failed: ${removeResult.error}")
-                            return@launch
-                        }
-                        NotificationManagerCompat.from(this@NotificationService).cancel(
-                            computeHashCode(packageInfo.packageName, NOTIFICATION_CHANNEL_ADDED)
-                        )
-                        if (!removeResult.changed) {
-                            return@launch
-                        }
-                        if (CleanerClient.pingBinder()) {
-                            CleanerClient.service?.notifySrChanged()
-                        }
-                    }
-                }
-
-                NOTIFICATION_CHANNEL_ADDED_HIDE -> {
-                    val packageInfo =
-                        intent.getParcelableExtraCompat<PackageInfo>(Intent.EXTRA_PACKAGE_NAME)!!
-                    NotificationManagerCompat.from(this).cancel(
-                        computeHashCode(packageInfo.packageName, NOTIFICATION_CHANNEL_ADDED)
-                    )
-                    MainScope().launch(Dispatchers.IO) {
-                        val denyList = ServicePreferences.denylist + packageInfo.packageName
-                        ServicePreferences.denylist = denyList
                     }
                 }
             }
@@ -176,60 +162,51 @@ class NotificationService : Service() {
             }
 
             ACTION_PACKAGE_ADDED -> if (ServiceMoreOptionsPreferences.applyTemplateOnPackageAdded) {
-                val packageInfo =
-                    intent.getParcelableExtraCompat<PackageInfo>(Intent.EXTRA_PACKAGE_NAME)!!
-                if (packageInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0) {
-                    return
-                }
-                MainScope().launch(Dispatchers.IO) {
-                    val associations = queryAssociations(packageInfo)
-                    if (associations == null) {
-                        Log.w("MC/Policy", "cannot confirm linked apps for template")
-                        return@launch
-                    }
-                    val wizard = MountWizard(packageInfo)
-                    val answers = ServiceMoreOptionsPreferences.editMountRulesTemplate
-                    val rulesByTemplate = wizard.createRules(answers, associations.uidPackages)
-                    val templatePackages = associations.processPackages
-                    val store = ConfiguredPolicyStoreProvider.instance
-                    val putResult = store.updateRedirect(store.snapshots.value.redirect.revision) {
-                        it.replaceRedirectRules(rulesByTemplate, templatePackages)
-                    }
-                    if (!putResult.success) {
-                        Log.e("MC/Policy", "put redirect failed: ${putResult.error}")
-                    } else {
-                        if (putResult.changed) {
-                            CleanerClient.service?.notifySrChanged()
-                        }
-                        buildPackageAddedNotification(context, packageInfo, templatePackages)
-                        launch refresh@{
-                            OnlineAppCategory.fetch(context, packageInfo).onSuccess { appTypeMarks ->
-                                appTypeMarks ?: return@onSuccess
-                                wizard.answerBasedOnRecord(answers, emptyList(), appTypeMarks)
-
-                                if (rulesByTemplate ==
-                                    ConfiguredPolicyStoreProvider.instance.getPackageSrZipped(packageInfo.packageName)
-                                ) {
-                                    if (queryAssociations(packageInfo) != associations) return@refresh
-                                    val refreshResult = store.updateRedirect(putResult.revision) {
-                                        it.replaceRedirectRules(wizard.createRules(answers, associations.uidPackages), templatePackages)
-                                    }
-                                    if (!refreshResult.success) {
-                                        Log.e("MC/Policy", "put redirect failed: ${refreshResult.error}")
-                                        return@refresh
-                                    }
-                                    if (!refreshResult.changed) {
-                                        return@refresh
-                                    }
-                                    CleanerClient.service?.notifySrChanged()
-                                }
-                            }
-                        }
-                    }
-                }
+                val info = intent.getParcelableExtraCompat<PackageInfo>(Intent.EXTRA_PACKAGE_NAME) ?: return
+                if (info.applicationInfo?.uid != intent.getIntExtra(Intent.EXTRA_UID, -1)) return
+                MainScope().launch(Dispatchers.IO) { applyTemplate(context, info) }
             }
         }
     }
+
+    private suspend fun applyTemplate(context: Context, info: PackageInfo) {
+        val scope = templateAssociations(info) ?: return
+        val store = ConfiguredPolicyStoreProvider.instance
+        val revision = store.snapshots.value.redirect.revision
+        val wizard = MountWizard(info)
+        val answers = ServiceMoreOptionsPreferences.editMountRulesTemplate
+        val rules = wizard.createRules(answers, scope.uidPackages)
+        if (!ServiceMoreOptionsPreferences.applyTemplateOnPackageAdded ||
+            templateAssociations(info) != scope
+        ) return
+        val result = store.addTemplate(revision, scope.processPackages, rules)
+        if (!result.success || !result.changed) return
+        val applied = AppliedTemplate(result.revision, scope)
+        notifyTemplateChanged()
+        buildPackageAddedNotification(context, info, applied)
+
+        val category = OnlineAppCategory.fetch(context, info).getOrNull() ?: return
+        wizard.answerBasedOnRecord(answers, emptyList(), category)
+        val updated = wizard.createRules(answers, scope.uidPackages)
+        if (!ServiceMoreOptionsPreferences.applyTemplateOnPackageAdded || updated == rules) return
+        val refresh = applied.update(store, templateAssociations(info), updated) ?: return
+        if (!refresh.success || !refresh.changed) return
+        notifyTemplateChanged()
+        buildPackageAddedNotification(context, info, applied.copy(revision = refresh.revision))
+    }
+
+    private fun notifyTemplateChanged() {
+        try {
+            CleanerClient.service?.notifySrChanged()
+        } catch (e: Exception) {
+            Log.w("MC/Policy", "Unable to notify service of template change", e)
+        }
+    }
+
+    private fun templateId(info: PackageInfo): Int = computeHashCode(
+        info.applicationInfo.uid.toString() + ":" + info.packageName + ":" + info.firstInstallTime,
+        NOTIFICATION_CHANNEL_ADDED,
+    )
 
     private fun buildPromptNotification(
         context: Context, prompt: String, packageInfo: PackageInfo
@@ -292,11 +269,18 @@ class NotificationService : Service() {
     }
 
     private fun buildPackageAddedNotification(
-        context: Context, packageInfo: PackageInfo, applied: List<String>,
+        context: Context, packageInfo: PackageInfo, applied: AppliedTemplate,
     ) {
+        val identity = Uri.Builder().scheme("template").authority(APPLICATION_ID)
+            .appendPath(packageInfo.packageName).appendPath(packageInfo.applicationInfo.uid.toString())
+            .appendPath(packageInfo.firstInstallTime.toString()).appendPath(applied.revision).build()
         val undoIntent = Intent(context, NotificationService::class.java).apply {
+            action = NOTIFICATION_CHANNEL_ADDED_UNDO
+            data = identity
             putExtra(NAME, NOTIFICATION_CHANNEL_ADDED_UNDO)
-            putExtra(EXTRA_APPLIED_PACKAGES, applied.toTypedArray())
+            putExtra(EXTRA_APPLIED_REVISION, applied.revision)
+            putExtra(EXTRA_UID_PACKAGES, applied.scope.uidPackages.toTypedArray())
+            putExtra(EXTRA_APPLIED_PACKAGES, applied.scope.processPackages.toTypedArray())
             putExtra(Intent.EXTRA_PACKAGE_NAME, packageInfo)
         }
         val undoPendingIntent = PendingIntent.getService(
@@ -304,6 +288,8 @@ class NotificationService : Service() {
             undoIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val hideIntent = Intent(context, NotificationService::class.java).apply {
+            action = NOTIFICATION_CHANNEL_ADDED_HIDE
+            data = identity
             putExtra(NAME, NOTIFICATION_CHANNEL_ADDED_HIDE)
             putExtra(Intent.EXTRA_PACKAGE_NAME, packageInfo)
         }
@@ -332,7 +318,7 @@ class NotificationService : Service() {
             )
             notifySafe(
                 context,
-                computeHashCode(packageInfo.packageName, NOTIFICATION_CHANNEL_ADDED),
+                templateId(packageInfo),
                 notification
             )
         }
@@ -381,6 +367,8 @@ class NotificationService : Service() {
         const val ACTION_PACKAGE_ADDED: String =
             "$APPLICATION_ID.intent.action.ACTION_PACKAGE_ADDED"
         private const val NOTIFICATION_CHANNEL_ADDED: String = "package_added"
+        private const val EXTRA_APPLIED_REVISION = "applied_revision"
+        private const val EXTRA_UID_PACKAGES = "uid_packages"
         private const val EXTRA_APPLIED_PACKAGES = "applied_packages"
         private const val NOTIFICATION_CHANNEL_ADDED_UNDO: String = "package_added_undo"
         private const val NOTIFICATION_CHANNEL_ADDED_HIDE: String = "package_added_hide"

@@ -1,0 +1,3 @@
+<resources>
+    <string name="template_undo_failed">应用或规则可能已变化，无法安全撤销，请检查当前规则。</string>
+</resources>

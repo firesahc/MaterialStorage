@@ -1,0 +1,3 @@
+<resources>
+    <string name="template_undo_failed">The app or rules changed. Check the current rules before undoing manually.</string>
+</resources>
