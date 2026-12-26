@@ -61,22 +61,28 @@ class LayerOrchestrator(
         Log.i(TAG, "initialize start")
 
         MediaProviderHookGateway.start(server)
+        StartupTrace.mark("hook_start")
 
         ObserverManager.startAllObservers(server)
+        StartupTrace.mark("observers")
 
         server.mPackageReceiver.registerPackageReceiver()
 
         // 日志采集进程按配置对账：应启用而未运行则启动，应停用则保持未运行。
         server.mAutoLogging.reconcileWithPreferences()
+        StartupTrace.mark("receiver_logging")
 
         val dataBusReady = SnapshotPublisher.publishAll()
+        StartupTrace.mark("snapshots")
 
         // 启动即收敛：publish 只更新快照，不管存量进程命名空间；
         // 不在这里 remountAll 的话，重启前挂上的进程将永久失 cover，
         // 直到下一次规则变更（挂载 decay 的根因之一）。
         ObserverManager.getObserver(BaseProcessObserver::class.java)?.remountAll()
+        StartupTrace.mark("remount")
 
         MediaProviderHookGateway.registerAndRefreshFromDataBus(server)
+        StartupTrace.mark("hook_refresh")
         if (!dataBusReady) {
             Log.w(TAG, "DataBus unavailable during initialize, snapshots will be published on reconnect")
         }
@@ -88,10 +94,13 @@ class LayerOrchestrator(
         }
 
         BinderSender.register(server.cleanerService)
+        StartupTrace.mark("listeners")
 
         server.sendBinderToManger(server.cleanerService)
+        StartupTrace.mark("binder")
 
         eventConsumerScheduler.start()
+        StartupTrace.mark("events")
 
         Log.i(TAG, "initialize done")
     }

@@ -40,8 +40,10 @@ public class CleanerServer extends ContextWrapper {
 
     private Context createPackageContext(final String packageName) {
         try {
+            final var system = ActivityThread.systemMain().getSystemContext();
+            StartupTrace.mark("system_context");
             return Context_createPackageContextAsUser(
-                    ActivityThread.systemMain().getSystemContext(),
+                    system,
                     packageName,
                     Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY,
                     createUserHandle(0));
@@ -79,13 +81,18 @@ public class CleanerServer extends ContextWrapper {
     public CleanerServer() {
         super((Context) null);
         waitSystemServices();
+        StartupTrace.mark("system_services");
         packageInfo = SystemService.getPackageInfoNoThrow(ServerConstants.APPLICATION_ID, 0, 0);
+        StartupTrace.mark("package_info");
         if (packageInfo == null) {
             throw new RuntimeException("Failed to getPackageInfo");
         }
         attachBaseContext(createPackageContext(ServerConstants.APPLICATION_ID));
+        StartupTrace.mark("package_context");
         RuntimeLibUtils.loadLibrary(RuntimeLibUtils.getLibSourceDir(packageInfo.applicationInfo), "storage");
+        StartupTrace.mark("storage_library");
         SecurityHelper.INSTANCE.warmUpJcaProviders();
+        StartupTrace.mark("jca");
         final var dpsContext = new ContextWrapper(createDeviceProtectedStorageContext()) {
             @Override
             public Context getApplicationContext() {
@@ -93,16 +100,21 @@ public class CleanerServer extends ContextWrapper {
             }
         };
         SecurityHelper.INSTANCE.init(dpsContext);
+        StartupTrace.mark("security");
         ServicePreferences.INSTANCE.init(dpsContext);
+        StartupTrace.mark("preferences");
         me.gm.cleaner.runtime.server.orchestrator.ServerErrorJournal.INSTANCE.init(dpsContext);
+        StartupTrace.mark("journal");
         mPackageReceiver = new PackageReceiver(this);
         mAutoLogging = new AutoLogging(packageInfo);
         mCleanerServerCallback = new CleanerServerCallback();
         cleanerService = new CleanerService(this, packageInfo.applicationInfo.uid);
+        StartupTrace.mark("cleaner_service");
         Log.i(BuildConfig.LIBRARY_PACKAGE_NAME, "Cleaner server v" + BuildConfig.VERSION_CODE + " started");
         vfsLayerController = new VfsLayerController();
         noticeDispatcher = new NoticeDispatcher(this);
         layerOrchestrator = new LayerOrchestrator(this);
+        StartupTrace.mark("controllers");
     }
 
     @Override

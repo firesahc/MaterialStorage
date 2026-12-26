@@ -14,6 +14,7 @@ public class CleanerServerLoader {
 
     public static void main(final String[] args) throws IOException, ClassNotFoundException,
             NoSuchMethodException, InvocationTargetException, IllegalAccessException {
+        StartupTrace.mark("main");
         Log.i(BuildConfig.LIBRARY_PACKAGE_NAME,
                 "Starting Cleaner server v" + BuildConfig.VERSION_CODE +
                         " on " + Build.VERSION.SDK_INT
@@ -31,7 +32,9 @@ public class CleanerServerLoader {
     public static void entry(final String[] args) {
         DdmHandleAppName.setAppName("cleaner_server", 0);
 
+        StartupTrace.mark("libraries");
         Looper.prepareMainLooper();
+        StartupTrace.mark("looper");
         new CleanerServer().onStorageManagerServiceReady();
         Looper.loop();
         throw new RuntimeException("Main thread loop unexpectedly exited");
