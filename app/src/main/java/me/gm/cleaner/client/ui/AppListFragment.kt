@@ -125,8 +125,9 @@ class AppListFragment : BaseServiceSettingsFragment() {
         list.layoutManager = GridLayoutManager(requireContext(), 1)
         list.setHasFixedSize(true)
 
-        // Pull-to-refresh: only refresh app list, not server/status
         listContainer.setOnRefreshListener {
+            val (state, connected) = currentServerInputs()
+            statusController.refresh(viewLifecycleOwner.lifecycleScope, state, connected)
             viewModel.loadApps()
         }
 
@@ -193,13 +194,14 @@ class AppListFragment : BaseServiceSettingsFragment() {
             }
         }
 
-        // 用 ServerStateMachine + XposedConnectionState 的 Flow combine 驱动状态卡
+        // 快速重连可能合并中间态，因此还要订阅 Binder 实例变化。
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 combine(
                     ServerStateMachine.state,
-                    XposedConnectionState.isConnected
-                ) { serverState, xposedConnected ->
+                    XposedConnectionState.isConnected,
+                    CleanerClient.connections,
+                ) { serverState, xposedConnected, _ ->
                     statusController.refresh(viewLifecycleOwner.lifecycleScope, serverState, xposedConnected)
                 }.collect { }
             }

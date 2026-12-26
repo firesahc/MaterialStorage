@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="service_snapshot_failed">Service status unavailable</string>
+    <string name="service_snapshot_refresh">Service connected. Pull down to retry.</string>
+</resources>

@@ -9,6 +9,7 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
@@ -49,6 +50,21 @@ data class StatusCardViews(
 internal val ServerState.awaitingConnection: Boolean
     get() = this == ServerState.CHECKING || this == ServerState.RECONNECTING
 
+internal suspend fun <T : Any> readStatusWithRetry(
+    isCurrent: () -> Boolean,
+    wait: suspend (Long) -> Unit = { delay(it) },
+    sample: suspend () -> T?,
+): T? {
+    repeat(3) { index ->
+        if (index > 0) wait(300L * index)
+        if (!isCurrent()) return null
+        val result = sample()
+        if (!isCurrent()) return null
+        if (result != null) return result
+    }
+    return null
+}
+
 /** 状态卡单层行（ViewState 的一部分，与展示顺序一致）。 */
 data class StatusLayerRow(
     val name: String,
@@ -85,13 +101,16 @@ data class StatusCardViewState(
  */
 class StatusCardController(
     private val strings: StatusStrings,
-    private val getOrchestratedStatus: () -> OrchestratedRuntimeStatus? = CleanerClient::getOrchestratedStatus,
+    private val getOrchestratedStatus: () -> OrchestratedRuntimeStatus? = {
+        CleanerClient.connection?.uiSnapshot?.sample(CleanerClient.PING_TIMEOUT_MS)
+    },
     private val isRoot: () -> Boolean = { CleanerServerLauncher.rootDeniedAtLaunch.not() },
     private val configuredCount: () -> Int = { ConfiguredPolicyStoreProvider.instance.srPackages.size },
     private val isManuallyStopped: () -> Boolean = { ServerStateMachine.isSessionManuallyStopped },
     private val guard: () -> Boolean = { true },
     private val appVersionCode: () -> Long = { 0L },
     private val installedVersionCode: () -> Long = { 0L },
+    private val connectionToken: () -> Any? = { CleanerClient.connection },
 ) {
     var orchestratedStatus: OrchestratedRuntimeStatus? = null
         private set
@@ -101,11 +120,15 @@ class StatusCardController(
     private var views: StatusCardViews? = null
     private var detailsAvailable = false
     private var refreshJob: Job? = null
+    private var snapshotFailed = false
+    private var snapshotOwner: Any? = null
 
     private fun clearSnapshot() {
         refreshJob?.cancel()
         refreshJob = null
         orchestratedStatus = null
+        snapshotOwner = null
+        snapshotFailed = false
     }
 
     fun attach(v: StatusCardViews) {
@@ -135,16 +158,26 @@ class StatusCardController(
         xposedConnected: Boolean,
     ) {
         // 立即显示连接阶段。旧 Binder 的慢回包不得覆盖新的连接状态。
+        if (serverState == ServerState.RUNNING) {
+            val owner = connectionToken()
+            if (snapshotOwner !== owner) clearSnapshot()
+            snapshotOwner = owner
+            snapshotFailed = false
+        }
         render(serverState, xposedConnected)
         if (serverState != ServerState.RUNNING) return
         refreshJob?.cancel()
+        val owner = snapshotOwner
         refreshJob = scope.launch {
             // 首帧的生命周期、配置与状态流会连续要求刷新，合并同一轮的请求。
             yield()
-            val status = withContext(Dispatchers.IO) {
-                runCatching { getOrchestratedStatus() }.getOrNull()
-            }
+            val status = readStatusWithRetry(
+                isCurrent = { connectionToken() === owner },
+                sample = { withContext(Dispatchers.IO) { getOrchestratedStatus() } },
+            )
+            if (connectionToken() !== owner) return@launch
             orchestratedStatus = status
+            snapshotFailed = status == null
             render(serverState, xposedConnected)
         }
     }
@@ -154,7 +187,7 @@ class StatusCardController(
      * 守卫未通过（Fragment 不在位 / 视图已销毁）时返回 null 并丢弃。
      */
     fun render(serverState: ServerState, xposedConnected: Boolean): StatusCardViewState? {
-        if (serverState != ServerState.RUNNING) clearSnapshot()
+        if (serverState != ServerState.RUNNING || snapshotOwner !== connectionToken()) clearSnapshot()
         if (!guard()) return null
         val v = views ?: return null
         val state = buildViewState(serverState, xposedConnected)
@@ -186,11 +219,14 @@ class StatusCardController(
         }
 
         val toggleLabel = ServiceStatusFormatter.toggleLabel(s, serverState)
-        if (serverState.awaitingConnection) {
+        val failed = serverState == ServerState.RUNNING && snapshotFailed
+        if (serverState.awaitingConnection || failed) {
             val (dotIcon, dotColor) = ServiceStatusFormatter.fallbackDotRes(serverState)
             return StatusCardViewState(
-                title = s.get(ServiceStatusFormatter.fallbackTitleRes(serverState)),
-                subtitle = ServiceStatusFormatter.fallbackSubtitle(s, serverState, configured),
+                title = if (failed) s.get(R.string.service_snapshot_failed)
+                    else s.get(ServiceStatusFormatter.fallbackTitleRes(serverState)),
+                subtitle = if (failed) s.get(R.string.service_snapshot_refresh)
+                    else ServiceStatusFormatter.fallbackSubtitle(s, serverState, configured),
                 rows = emptyList(),
                 cause = null,
                 dotIconRes = dotIcon,
@@ -198,7 +234,7 @@ class StatusCardController(
                 toggleLabel = toggleLabel,
                 detailsAvailable = false,
                 manuallyStopped = false,
-                toggleEnabled = false,
+                toggleEnabled = !serverState.awaitingConnection,
             )
         }
         val rootAvailable = isRoot()

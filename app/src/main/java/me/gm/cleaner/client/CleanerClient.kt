@@ -8,6 +8,8 @@ import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import android.os.Bundle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import me.gm.cleaner.BuildConfig
 import me.gm.cleaner.model.LayerStatus
 import me.gm.cleaner.model.PackageStatus
@@ -59,6 +61,8 @@ object CleanerClient {
         val ping = BinderProbe { binder.pingBinder() }
         val observer = BinderProbe { remote.serverException }
         val snapshot = BinderProbe { getOrchestratedStatus(remote) }
+        // 首页刷新不能占用监督器的探测槽，否则会误报健康探测失败。
+        val uiSnapshot = BinderProbe { getOrchestratedStatus(remote) }
         val configuration = BinderProbe {
             if (connection === this) runCatching { remote.notifySrChanged() }
             if (connection === this) runCatching { remote.notifyReadOnlyChanged() }
@@ -66,15 +70,16 @@ object CleanerClient {
         }
     }
 
-    @Volatile
-    internal var connection: Connection? = null
-        private set
+    // 即使极快重连令 RUNNING 未发生可观察的变化，也要让首页切换至新连接。
+    private val activeConnection = MutableStateFlow<Connection?>(null)
+    internal val connections = activeConnection.asStateFlow()
+    internal val connection: Connection? get() = activeConnection.value
     val service: ICleanerService? get() = connection?.remote
 
     @Synchronized
     internal fun detach(expected: Connection): Boolean {
         if (connection !== expected) return false
-        connection = null
+        activeConnection.value = null
         runCatching { expected.binder.unlinkToDeath(expected.recipient, 0) }
         serverVersion = -1
         return true
@@ -114,7 +119,7 @@ object CleanerClient {
                 return
             }
             connection?.let { detach(it) }
-            connection = candidate
+            activeConnection.value = candidate
             candidate
         }
         ServerStateMachine.onBinderReceived()
