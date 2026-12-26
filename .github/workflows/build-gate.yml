@@ -43,6 +43,10 @@ jobs:
         uses: gradle/actions/setup-gradle@v3
 
       - uses: android-actions/setup-android@v3
+        with:
+          # 覆盖 v3 默认包列表，避免 sdkmanager 请求已下架的 tools。
+          packages: 'platform-tools'
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
