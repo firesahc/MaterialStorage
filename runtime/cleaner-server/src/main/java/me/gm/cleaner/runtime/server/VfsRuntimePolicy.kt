@@ -57,8 +57,11 @@ object VfsRuntimePolicy {
             ?.sumOf { it.size }
             ?: 0
 
-    fun getMountPlan(packageName: String, userId: Int): RuntimeMountPlan? {
-        val rules = currentPolicy()
+    @JvmOverloads
+    fun getMountPlan(
+        packageName: String, userId: Int, policy: RedirectPolicySnapshot = currentPolicy(),
+    ): RuntimeMountPlan? {
+        val rules = policy
             .storage.redirectRules[packageName]
             ?.let { userRules -> userRules[userId] }
             ?: return null

@@ -9,6 +9,18 @@ internal data class ProcessKey(val pid: Int, val uid: Int, val start: Long) {
 
     companion object {
         // 请求本身缺少身份时，重复采样也无法修复传入的 PID 或 UID。
+        fun capture(pid: Int, uid: Int): ProcessKey? {
+            if (!accepts(pid, uid)) return null
+            return anchor(pid, uid, RuntimeFileUtils.processIdentity(pid))
+        }
+
+        // UID 0 可能是尚未完成身份切换的 zygote，工作线程必须再次核验目标 UID。
+        fun anchor(pid: Int, uid: Int, raw: LongArray): ProcessKey? {
+            if (!accepts(pid, uid) || raw.size != 2 || raw[1] <= 0 ||
+                (raw[0] != 0L && raw[0] != uid.toLong())) return null
+            return ProcessKey(pid, uid, raw[1])
+        }
+
         @JvmStatic
         fun accepts(pid: Int, uid: Int): Boolean = pid > 0 && uid >= 0
     }

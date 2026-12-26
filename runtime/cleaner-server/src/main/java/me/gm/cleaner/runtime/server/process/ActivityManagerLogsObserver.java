@@ -374,6 +374,10 @@ public class ActivityManagerLogsObserver extends BaseProcessObserver {
                         mHasAmStart = true;
                     }
                     final var uid = PackageInfoMapper.getUid(parsedStart.principal);
+                    if (uid < 0) {
+                        recoverStart(parsedStart);
+                        continue;
+                    }
                     if (!ProcessKey.accepts(parsedStart.pid, uid)) {
                         continue;
                     }
@@ -402,6 +406,10 @@ public class ActivityManagerLogsObserver extends BaseProcessObserver {
                         continue;
                     }
                     final var uid = PackageInfoMapper.getUid(parsedKilling.principal);
+                    if (uid < 0) {
+                        recheckExit(parsedKilling);
+                        continue;
+                    }
                     if (!ProcessKey.accepts(parsedKilling.pid, uid)) {
                         continue;
                     }

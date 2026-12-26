@@ -22,6 +22,15 @@ abstract class BaseProcessObserver : BaseObserver() {
     protected fun isMounterActiveForUid(uid: Int): Boolean =
         uid >= 0 && isMounterActiveForUser(uid.toUserId())
 
+    protected fun recoverStart(event: ActivityManagerLogsObserver.ParsedProcLine) {
+        RecoveredStart.candidate(event, mountedStorage)?.let(mounter::recoverAsync)
+    }
+
+    protected fun recheckExit(event: ActivityManagerLogsObserver.ParsedProcLine) {
+        val uid = RecoveryPrincipal.uid(event.principal) ?: return
+        if (event.pid > 0) mounter.recheckExit(event.pid, uid)
+    }
+
     private fun getRunningAppProcesses(packageNames: Array<String>): List<ActivityManager.RunningAppProcessInfo> =
         SystemService.getRunningAppProcessesNoThrow().filter { procInfo ->
             !procInfo.uid.isIsolatedUid() &&

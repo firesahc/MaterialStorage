@@ -18,6 +18,7 @@ import me.gm.cleaner.core.common.err.ErrorLogThrottle
 import me.gm.cleaner.runtime.server.orchestrator.ServerErrorJournal
 import api.SystemService
 import me.gm.cleaner.runtime.server.VfsRuntimePolicy
+import me.gm.cleaner.runtime.server.process.RecoveredStart
 import me.gm.cleaner.runtime.server.process.ProcessKey
 import me.gm.cleaner.runtime.server.process.ProcessSample
 import java.io.File
@@ -40,8 +41,7 @@ class Mounter {
     private val mkdirRecords: SetMultimap<String, String> =
         Multimaps.newSetMultimap(ArrayMap()) { ArraySet() }
 
-    private val pendingExitChecks = mutableSetOf<ProcessKey>()
-    private var validationPending = false
+    private val exits = ProcessExitChecks(handler, lock, pidRecords, mountFailedPids, ::forgetLocked)
 
     /** mount 尝试总次数（含重试），用于 collectStatus metrics */
     val totalAttempts: AtomicInteger = AtomicInteger(0)
@@ -102,6 +102,16 @@ class Mounter {
         }
     }
 
+    internal fun recoverAsync(request: RecoveredStart) {
+        handler.post {
+            request.verify(handler) { verified ->
+                if (verified) synchronized(lock) {
+                    bindMountLocked(request.packageName, request.key, recovery = request)
+                }
+            }
+        }
+    }
+
     fun bindMount(packageName: String, pid: Int, uid: Int): Boolean = synchronized(lock) {
         if (!ProcessKey.accepts(pid, uid)) return false
         val sample = ProcessSample.read(pid, uid, awaitApp = true)
@@ -111,7 +121,9 @@ class Mounter {
     internal val isFuseBpfEnabled: Boolean
         get() = VfsRuntimePolicy.isFuseBpfEnabled()
 
-    private fun bindMountLocked(packageName: String, key: ProcessKey, awaitApp: Boolean = false): Boolean {
+    private fun bindMountLocked(
+        packageName: String, key: ProcessKey, awaitApp: Boolean = false, recovery: RecoveredStart? = null,
+    ): Boolean {
         if (!key.valid) return false
         val (pid, uid, start) = key
         val sample = ProcessSample.read(pid, uid, awaitApp)
@@ -121,20 +133,23 @@ class Mounter {
                 forgetLocked(key)
             } else {
                 // 临时读取故障保留登记，沿用有界重试。
-                scheduleMountRetryLocked(packageName, key)
+                scheduleMountRetryLocked(packageName, key, recovery)
             }
             return false
         }
+        val userId = uid.toUserId()
+        val policy = VfsRuntimePolicy.currentPolicy()
+        val plan = VfsRuntimePolicy.getMountPlan(packageName, userId, policy)
+        val recordExternalAppSpecificStorage = policy.behavior.shouldRecordExternal(packageName)
+        val recordViaMount = !isFuseBpfEnabled && recordExternalAppSpecificStorage
+        if (recovery != null && (!recovery.userActive() ||
+                (plan?.isEmpty() != false && !recordViaMount))) return false
         dropPreviousGenerationLocked(key)
         totalAttempts.incrementAndGet()
         // 代际标注：使 mount 与 FUSE apply（同代际快照）可在日志中直接配对。
-        val policyGeneration = VfsRuntimePolicy.currentPolicy().generation
+        val policyGeneration = policy.generation
         Log.i("MC_REDIRECT", "[Mounter] bindMountLocked pkg=$packageName pid=$pid uid=$uid " +
                 "attempt=${totalAttempts.get()} gen=$policyGeneration")
-        val userId = uid.toUserId()
-        val recordExternalAppSpecificStorage =
-            VfsRuntimePolicy.shouldRecordExternalAppSpecificStorage(packageName)
-        val plan = VfsRuntimePolicy.getMountPlan(packageName, userId)
         // 执行时刻计划内容哈希：失败登记用同一快照，无采样竞态；
         // 空计划（无规则）无收敛对象，记 null 使失败不建条目。
         val planHash: Int? = plan?.takeIf { !it.isEmpty() }
@@ -143,12 +158,12 @@ class Mounter {
         if (plan == null || plan.isEmpty()) {
             val result = RuntimeFileUtils.bind_mount_result(
                 pid, uid,
-                !isFuseBpfEnabled && recordExternalAppSpecificStorage, false,
+                recordViaMount, false,
                 emptyArray(), emptyArray(), start
             )
             Log.i("MC_REDIRECT", "[Mounter] bindMount result=${result.success} " +
                     "pkg=$packageName pid=$pid detail=${result.reason}")
-            return handleBindMountResultLocked(packageName, key, result, planHash)
+            return handleBindMountResultLocked(packageName, key, result, planHash, recovery)
         }
 
         pidRecords.put(packageName, key)
@@ -161,7 +176,7 @@ class Mounter {
         }
         val result = RuntimeFileUtils.bind_mount_result(
             pid, uid,
-            !isFuseBpfEnabled && recordExternalAppSpecificStorage, isFuseBpfEnabled,
+            recordViaMount, isFuseBpfEnabled,
             plan.sources.toTypedArray(), plan.targets.toTypedArray(), start
         )
         Log.i("MC_REDIRECT", "[Mounter] bindMount result=${result.success} pkg=$packageName " +
@@ -177,7 +192,7 @@ class Mounter {
             recordBypassSkippedLocked(packageName, pid, uid, result)
             val fallback = RuntimeFileUtils.bind_mount_result(
                 pid, uid,
-                !isFuseBpfEnabled && recordExternalAppSpecificStorage, false,
+                recordViaMount, false,
                 plan.sources.toTypedArray(), plan.targets.toTypedArray(), start
             )
             Log.i("MC_REDIRECT", "[Mounter] degraded retry result=${fallback.success} " +
@@ -186,7 +201,7 @@ class Mounter {
         } else {
             result
         }
-        return handleBindMountResultLocked(packageName, key, effective, planHash)
+        return handleBindMountResultLocked(packageName, key, effective, planHash, recovery)
     }
 
     private fun handleBindMountResultLocked(
@@ -194,6 +209,7 @@ class Mounter {
         key: ProcessKey,
         result: RuntimeFileUtils.BindMountResult,
         planHash: Int?,
+        recovery: RecoveredStart?,
     ): Boolean {
         val (pid, uid) = key
         val packageUser = packageName to uid.toUserId()
@@ -275,7 +291,7 @@ class Mounter {
             forceStopSucceeded = safetyStop,
         )
         if (disposition.retryable) {
-            scheduleMountRetryLocked(packageName, key)
+            scheduleMountRetryLocked(packageName, key, recovery)
         } else {
             mountRetryCount.remove(key)
             Log.w(
@@ -370,7 +386,7 @@ class Mounter {
      * 延迟策略：2s → 5s → 15s，达到 [MAX_MOUNT_RETRIES] 后放弃。
      * 使用现有的 Mounter HandlerThread，不增加新线程。
      */
-    private fun scheduleMountRetryLocked(packageName: String, key: ProcessKey) {
+    private fun scheduleMountRetryLocked(packageName: String, key: ProcessKey, recovery: RecoveredStart?) {
         if (!key.valid) return
         val pid = key.pid
         val attempt = mountRetryCount[key]?.attempt ?: 0
@@ -385,9 +401,14 @@ class Mounter {
         Log.i("MC_REDIRECT", "[Mounter] scheduling mount retry #${attempt + 1} for pid=$pid " +
                 "pkg=$packageName in ${delay}ms")
         handler.postDelayed(delay) {
-            synchronized(lock) {
-                if (mountRetryCount[key] === ticket) bindMountLocked(packageName, key)
+            fun retry(verified: Boolean) {
+                synchronized(lock) {
+                    if (mountRetryCount[key] !== ticket) return
+                    if (!verified || recovery?.eligible() == false) mountRetryCount.remove(key)
+                    else bindMountLocked(packageName, key, recovery = recovery)
+                }
             }
+            if (recovery == null) retry(true) else recovery.verify(handler, finish = ::retry)
         }
     }
 
@@ -398,7 +419,7 @@ class Mounter {
     }
 
     private fun forgetLocked(key: ProcessKey) {
-        pendingExitChecks.remove(key)
+        exits.remove(key)
         mountFailedPids.remove(key)
         mountRetryCount.remove(key)
         pidRecords.removeInstance(key).forEach(::removeMountDirsLocked)
@@ -599,34 +620,9 @@ class Mounter {
         )
     }
 
-    fun notifyProcessKilled(packageName: String, pid: Int) {
-        handler.post {
-            synchronized(lock) {
-                notifyProcessKilledLocked(packageName, pid)
-            }
-        }
-    }
+    fun notifyProcessKilled(packageName: String, pid: Int) = exits.schedule(pid, packageName = packageName)
 
-    private fun notifyProcessKilledLocked(packageName: String, pid: Int) {
-        // AM 的 Killing 日志可能早于实际退出，也可能延迟到 PID 已经复用。
-        pidRecords[packageName].filterTo(pendingExitChecks) { it.pid == pid }
-        mountFailedPids.filterTo(pendingExitChecks) { it.pid == pid }
-        if (validationPending || pendingExitChecks.isEmpty()) return
-        validationPending = true
-        handler.postDelayed(VALIDATE_PID_DELAY_MS) {
-            synchronized(lock) {
-                validationPending = false
-                validatePidRecordsLocked()
-            }
-        }
-    }
-
-    // 仅复核收到退出通知的代次。若系统尚未回收或暂不可读，留待既有重投心跳复查。
-    private fun validatePidRecordsLocked() {
-        pendingExitChecks.toList().forEach { key ->
-            if (ProcessSample.read(key.pid, key.uid).invalidates(key)) forgetLocked(key)
-        }
-    }
+    internal fun recheckExit(pid: Int, uid: Int) = exits.schedule(pid, uid = uid)
 
     private fun removeMountDirsLocked(packageName: String) {
         if (!mkdirRecords.containsKey(packageName)) {
@@ -692,7 +688,7 @@ class Mounter {
         mountFailedPids.clear()
         failedPackages.clear()
         mountRetryCount.clear()
-        pendingExitChecks.clear()
+        exits.clear()
         pidRecords.clear()
         mkdirRecords.keySet().toList().forEach { removeMountDirsLocked(it) }
     }
@@ -722,7 +718,7 @@ class Mounter {
         synchronized(lock) {
             val takeKeys = mutableListOf<Pair<String, Int>>()
             val discardKeys = mutableListOf<Pair<String, Int>>()
-            validatePidRecordsLocked()
+            exits.validateLocked()
             for ((packageUser, failed) in failedPackages) {
                 val (packageName, userId) = packageUser
                 val currentPlanHash = VfsRuntimePolicy.getMountPlan(packageName, userId)
@@ -749,8 +745,6 @@ class Mounter {
     }
 
     companion object {
-        private const val VALIDATE_PID_DELAY_MS: Long = 500L
-
         /** mount 失败重试最大次数 */
         private const val MAX_MOUNT_RETRIES = 3
 
