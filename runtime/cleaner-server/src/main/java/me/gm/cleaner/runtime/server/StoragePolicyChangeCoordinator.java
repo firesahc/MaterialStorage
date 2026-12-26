@@ -9,7 +9,6 @@ import java.util.Set;
 
 import me.gm.cleaner.core.config.ServicePreferences;
 import me.gm.cleaner.runtime.server.hookbridge.MediaProviderHookGateway;
-import me.gm.cleaner.runtime.server.process.PackageInfoMapper;
 import me.gm.cleaner.runtime.server.VfsRuntimePolicy;
 
 /**
@@ -54,7 +53,6 @@ public class StoragePolicyChangeCoordinator {
 
     public void onStorageRedirectChanged() {
         final var previousPackages = currentStorageRedirectPackages();
-        PackageInfoMapper.invalidate();
         // 同 M1：refreshPolicy 前置 → VFS 先切 → 发布同一份策略快照 → Hook 异步跟进。
         final me.gm.cleaner.core.storage.redirect.domain.RedirectPolicySnapshot snapshot;
         try {

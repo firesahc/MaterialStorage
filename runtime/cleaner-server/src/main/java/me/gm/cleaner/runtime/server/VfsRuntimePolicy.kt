@@ -20,18 +20,19 @@ object VfsRuntimePolicy {
     @Volatile
     private var platformCapabilities: PlatformCapabilities? = null
 
-    fun updatePolicy(snapshot: RedirectPolicySnapshot) {
-        policySnapshot = snapshot
-    }
+    @Synchronized
+    fun stopPolicy(): RedirectPolicySnapshot =
+        RuntimePolicyProjector.projectStopped().also { policySnapshot = it }
 
     fun updateCapabilities(capabilities: PlatformCapabilities) {
         platformCapabilities = capabilities
     }
 
+    @Synchronized
     @JvmOverloads
     fun refreshPolicy(userIds: List<Int> = SystemService.getUserIdsNoThrow()): RedirectPolicySnapshot {
         val snapshot = RuntimePolicyProjector.project(userIds)
-        updatePolicy(snapshot)
+        policySnapshot = snapshot
         return snapshot
     }
 
@@ -42,7 +43,7 @@ object VfsRuntimePolicy {
     }
 
     fun currentPolicy(): RedirectPolicySnapshot =
-        policySnapshot ?: refreshPolicy()
+        policySnapshot ?: synchronized(this) { policySnapshot ?: refreshPolicy() }
 
     fun currentCapabilities(): PlatformCapabilities =
         platformCapabilities ?: refreshCapabilities()

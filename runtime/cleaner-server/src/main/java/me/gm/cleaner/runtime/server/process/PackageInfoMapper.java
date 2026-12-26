@@ -24,154 +24,116 @@ import me.gm.cleaner.runtime.server.VfsRuntimePolicy;
 public class PackageInfoMapper {
     private static final String TAG = "PackageInfoMapper";
 
-    private static volatile SparseArray<String> sUidToSrPackageNames;
-    private static volatile SparseArray<String> sUidToPackageNames;
-    private static volatile SparseArray<Map<String, String>> sSharedUserIdEnabledUidToProcessNamesToPackageName;
-    private static volatile Map<String, String> sProcessNameToSystemSrPackageNames;
-    private static volatile Map<String, String> sProcessNameToSystemPackageNames;
-    private static volatile Map<String, Integer> sLogFormatAppPrincipalNamesToUid;
+    private static final PolicyMappingCache<Maps> CACHE = new PolicyMappingCache<>(
+            VfsRuntimePolicy.INSTANCE::currentPolicy,
+            policy -> buildMaps(policy.getStorage().getRedirectRules().keySet()));
 
-    /**
-     * 所有映射表都已完整填充并发布的标志。
-     * 必须最后被置位：旧实现以 sUidToSrPackageNames != null 当作门闩，
-     * 而该字段在方法体开头就被赋值，于是并发调用者在门闩已非空、但
-     * sLogFormatAppPrincipalNamesToUid 还没赋值的窗口里会跳过整段初始化，
-     * 随后在 getUid 里对 null 表调用 get() 而崩溃。
-     * 实测后果是 logcat 线程被未捕获异常杀死，进程启动事件永久丢失。
-     */
-    private static volatile boolean sInitialized;
-
-    /**
-     * 数据可信度：初始化完成不等于数据可信。
-     * sFullOk = 全量枚举无异常且至少拿到一个包（Android 上包列表永不为空，空即失败信号）；
-     * sTargetedOk = 每个已配置包在每个用户上都拿到明确 PackageInfo（缺席包保持 NOTREADY 保守回退，
-     * 宁可降级也不伪装可信）。二者满足其一才算可信，禁单独用 map.size() 充数。
-     */
-    private static volatile boolean sFullOk;
-    private static volatile boolean sTargetedOk;
-
-    /**
-     * 建表专用的启动锁：局部建表全部填完再一次性发布，最后置位 sInitialized。
-     * 读取侧只看 sInitialized，因此不会观察到半初始化的字段组合。
-     */
-    private static final Object sBootstrapLock = new Object();
-
-    public static void invalidate() {
-        // 先落标志再清字段：与 ensurePackageInfoMaps() 共用同一把启动锁，
-        // 两者互斥，不会出现标志已复位但字段仍被判为已初始化的组合。
-        synchronized (sBootstrapLock) {
-            sInitialized = false;
-            sFullOk = false;
-            sTargetedOk = false;
-            sUidToSrPackageNames = null;
-            sUidToPackageNames = null;
-            sSharedUserIdEnabledUidToProcessNamesToPackageName = null;
-            sProcessNameToSystemSrPackageNames = null;
-            sProcessNameToSystemPackageNames = null;
-            sLogFormatAppPrincipalNamesToUid = null;
+    private record Maps(
+            SparseArray<String> redirected,
+            SparseArray<String> ordinary,
+            SparseArray<Map<String, String>> sharedProcesses,
+            Map<String, String> systemRedirected,
+            Map<String, String> systemOrdinary,
+            Map<String, Integer> principalUids,
+            boolean trusted) {
+        String lookup(int uid, String processName, boolean includeOrdinary) {
+            if (RuntimeFileUtils.INSTANCE.toAppId(uid) < AID_APP_START) {
+                final var name = systemRedirected.get(processName);
+                return name == null && includeOrdinary ? systemOrdinary.get(processName) : name;
+            }
+            final var shared = sharedProcesses.get(uid);
+            if (shared != null) return shared.get(processName);
+            final var name = redirected.get(uid);
+            return name == null && includeOrdinary ? ordinary.get(uid) : name;
         }
     }
 
-    private static void ensurePackageInfoMaps() {
-        if (sInitialized) {
-            return;
-        }
-        synchronized (sBootstrapLock) {
-            if (sInitialized) {
-                return;
+    public static void invalidate() {
+        CACHE.invalidate();
+    }
+
+    private static Maps buildMaps(Set<String> srPackages) {
+        final long start = SystemClock.elapsedRealtime();
+        int componentQueries = 0;
+        // 全部先建在局部变量上，填充完成后一次性发布。
+        final var uidToSrPackageNames = new SparseArray<String>();
+        final var uidToPackageNames = new SparseArray<String>();
+        final var sharedUserIdEnabledUidToProcessNamesToPackageName =
+                new SparseArray<Map<String, String>>();
+        final var processNameToSystemSrPackageNames = new ArrayMap<String, String>();
+        final var processNameToSystemPackageNames = new ArrayMap<String, String>();
+        final var logFormatAppPrincipalNamesToUid = new ArrayMap<String, Integer>();
+
+        // 第一遍（尽力而为）：全量枚举已安装包。
+        // 这一遍只服务于重定向全量包与系统应用 processName 反查，
+        // 对存储重定向本身并非必需，真正必需的是第二遍。
+        // fullOk 仅在无异常且至少拿到一个包时成立：在真机上包列表永不为空，
+        // 全空即全量接口静默退化的失败信号，不能仅凭无异常就采信。
+        boolean fullOk = true;
+        int installedTotal = 0;
+        try {
+            for (final var userId : SystemService.getUserIdsNoThrow()) {
+                final var installed = SystemService.getInstalledPackagesNoThrow(0, userId);
+                if (installed == null) {
+                    continue;
+                }
+                installedTotal += installed.size();
+                for (final var pi : installed) {
+                    componentQueries += putMappings(pi, userId, srPackages, uidToSrPackageNames, uidToPackageNames,
+                            sharedUserIdEnabledUidToProcessNamesToPackageName,
+                            processNameToSystemSrPackageNames, processNameToSystemPackageNames,
+                            logFormatAppPrincipalNamesToUid);
+                }
             }
-            final long start = SystemClock.elapsedRealtime();
-            int componentQueries = 0;
-            // 全部先建在局部变量上，填充完成后一次性发布，最后再置位 sInitialized。
-            final var uidToSrPackageNames = new SparseArray<String>();
-            final var uidToPackageNames = new SparseArray<String>();
-            final var sharedUserIdEnabledUidToProcessNamesToPackageName =
-                    new SparseArray<Map<String, String>>();
-            final var processNameToSystemSrPackageNames = new ArrayMap<String, String>();
-            final var processNameToSystemPackageNames = new ArrayMap<String, String>();
-            final var logFormatAppPrincipalNamesToUid = new ArrayMap<String, Integer>();
+        } catch (final Throwable t) {
+            Log.w(TAG, "full package enumeration failed, relying on targeted pass", t);
+            fullOk = false;
+        }
+        if (installedTotal == 0) {
+            fullOk = false;
+        }
 
-            final var srPackages = VfsRuntimePolicy.INSTANCE.getStorageRedirectPackages();
-
-            // 第一遍（尽力而为）：全量枚举已安装包。
-            // 这一遍只服务于重定向全量包与系统应用 processName 反查，
-            // 对存储重定向本身并非必需，真正必需的是第二遍。
-            // fullOk 仅在无异常且至少拿到一个包时成立：在真机上包列表永不为空，
-            // 全空即全量接口静默退化的失败信号，不能仅凭无异常就采信。
-            boolean fullOk = true;
-            int installedTotal = 0;
-            try {
-                for (final var userId : SystemService.getUserIdsNoThrow()) {
-                    final var installed = SystemService.getInstalledPackagesNoThrow(0, userId);
-                    if (installed == null) {
-                        continue;
-                    }
-                    installedTotal += installed.size();
-                    for (final var pi : installed) {
+        // 第二遍（权威）：只针对已配置重定向的包，逐包取包信息补齐。
+        // 起因是全量枚举在部分系统上会静默退化为空列表（不是抛异常），
+        // 一旦如此，上面那一遍什么都建不出来，getUid 会全部返回 -1，
+        // 观察器在 uid 为 -1 时走进系统应用分支拿到空包名，于是静默丢弃：
+        // 不报错、不挂载、不留任何日志。
+        // 逐包取包信息不经过全量枚举接口，因此不受该退化影响；
+        // 且数量等于已配置包数（通常个位数），比重建全量表便宜得多。
+        // targetedOk 要求每个已配置包在每个用户上都拿到非空结果：
+        // 缺席包保持 NOTREADY 保守回退，宁可降级也不伪装可信。
+        boolean targetedOk = true;
+        try {
+            for (final var userId : SystemService.getUserIdsNoThrow()) {
+                for (final var packageName : srPackages) {
+                    final var pi = SystemService.getPackageInfoNoThrow(packageName, 0, userId);
+                    if (pi == null) {
+                        targetedOk = false;
+                    } else {
                         componentQueries += putMappings(pi, userId, srPackages, uidToSrPackageNames, uidToPackageNames,
                                 sharedUserIdEnabledUidToProcessNamesToPackageName,
                                 processNameToSystemSrPackageNames, processNameToSystemPackageNames,
                                 logFormatAppPrincipalNamesToUid);
                     }
                 }
-            } catch (final Throwable t) {
-                Log.w(TAG, "full package enumeration failed, relying on targeted pass", t);
-                fullOk = false;
             }
-            if (installedTotal == 0) {
-                fullOk = false;
-            }
-
-            // 第二遍（权威）：只针对已配置重定向的包，逐包取包信息补齐。
-            // 起因是全量枚举在部分系统上会静默退化为空列表（不是抛异常），
-            // 一旦如此，上面那一遍什么都建不出来，getUid 会全部返回 -1，
-            // 观察器在 uid 为 -1 时走进系统应用分支拿到空包名，于是静默丢弃：
-            // 不报错、不挂载、不留任何日志。
-            // 逐包取包信息不经过全量枚举接口，因此不受该退化影响；
-            // 且数量等于已配置包数（通常个位数），比重建全量表便宜得多。
-            // targetedOk 要求每个已配置包在每个用户上都拿到非空结果：
-            // 缺席包保持 NOTREADY 保守回退，宁可降级也不伪装可信。
-            boolean targetedOk = true;
-            try {
-                for (final var userId : SystemService.getUserIdsNoThrow()) {
-                    for (final var packageName : srPackages) {
-                        final var pi = SystemService.getPackageInfoNoThrow(packageName, 0, userId);
-                        if (pi == null) {
-                            targetedOk = false;
-                        } else {
-                            componentQueries += putMappings(pi, userId, srPackages, uidToSrPackageNames, uidToPackageNames,
-                                    sharedUserIdEnabledUidToProcessNamesToPackageName,
-                                    processNameToSystemSrPackageNames, processNameToSystemPackageNames,
-                                    logFormatAppPrincipalNamesToUid);
-                        }
-                    }
-                }
-            } catch (final Throwable t) {
-                Log.w(TAG, "targeted package enumeration failed", t);
-                targetedOk = false;
-            }
-            if (srPackages.isEmpty()) {
-                targetedOk = false;
-            }
-
-            // 发布：先写全部字段，再写可信度，最后置位标志，读取方可见完整映射表。
-            // ready = published && trusted：空表发布后仍为 NOTREADY，调用侧继续保守回退。
-            sUidToSrPackageNames = uidToSrPackageNames;
-            sUidToPackageNames = uidToPackageNames;
-            sSharedUserIdEnabledUidToProcessNamesToPackageName =
-                    sharedUserIdEnabledUidToProcessNamesToPackageName;
-            sProcessNameToSystemSrPackageNames = processNameToSystemSrPackageNames;
-            sProcessNameToSystemPackageNames = processNameToSystemPackageNames;
-            sLogFormatAppPrincipalNamesToUid = logFormatAppPrincipalNamesToUid;
-            sFullOk = fullOk;
-            sTargetedOk = targetedOk;
-            sInitialized = true;
-            Log.i(TAG, "package maps built: elapsedMs=" + (SystemClock.elapsedRealtime() - start)
-                    + " installed=" + installedTotal + " componentQueries=" + componentQueries
-                    + " sr=" + srPackages.size()
-                    + " srUids=" + uidToSrPackageNames.size()
-                    + " principalNames=" + logFormatAppPrincipalNamesToUid.size());
+        } catch (final Throwable t) {
+            Log.w(TAG, "targeted package enumeration failed", t);
+            targetedOk = false;
         }
+        if (srPackages.isEmpty()) {
+            targetedOk = false;
+        }
+
+        Log.i(TAG, "package maps built: elapsedMs=" + (SystemClock.elapsedRealtime() - start)
+                + " installed=" + installedTotal + " componentQueries=" + componentQueries
+                + " sr=" + srPackages.size()
+                + " srUids=" + uidToSrPackageNames.size()
+                + " principalNames=" + logFormatAppPrincipalNamesToUid.size());
+        return new Maps(uidToSrPackageNames, uidToPackageNames,
+                sharedUserIdEnabledUidToProcessNamesToPackageName,
+                processNameToSystemSrPackageNames, processNameToSystemPackageNames,
+                logFormatAppPrincipalNamesToUid, fullOk || targetedOk);
     }
 
     enum Mapping { UID, SHARED_PROCESS, SYSTEM_PROCESS, SKIP }
@@ -197,8 +159,7 @@ public class PackageInfoMapper {
             final Map<String, String> processNameToSystemSrPackageNames,
             final Map<String, String> processNameToSystemPackageNames,
             final Map<String, Integer> logFormatAppPrincipalNamesToUid) {
-        // 单个包信息异常不得中断整张映射表的构建，
-        // 否则 sInitialized 永远为假，后续每次调用都会重跑并重复失败。
+        // 单个包信息异常不得中断整张映射表的构建。
         if (pi == null || pi.applicationInfo == null) {
             return 0;
         }
@@ -237,19 +198,6 @@ public class PackageInfoMapper {
     }
 
     /**
-     * 读取侧统一入口：即使 invalidate 恰好插在建表与取值之间把字段清空，
-     * 也只返回不可用而不是抛空指针。调用点绝不允许因映射表瞬时不可用而中断。
-     */
-    private static boolean mapsUnavailable() {
-        return sUidToSrPackageNames == null
-                || sUidToPackageNames == null
-                || sSharedUserIdEnabledUidToProcessNamesToPackageName == null
-                || sProcessNameToSystemSrPackageNames == null
-                || sProcessNameToSystemPackageNames == null
-                || sLogFormatAppPrincipalNamesToUid == null;
-    }
-
-    /**
      * 映射表是否已就绪。调用侧在做归属判定前必须先问这一句。
      * 语义：ready = published && trusted。published 指表对象已发布；
      * trusted 指全量成功或每个已配置包都拿到明确结果，空表发布后仍为 NOTREADY。
@@ -259,28 +207,11 @@ public class PackageInfoMapper {
      * 所以调用侧必须能区分映射说不属于与映射压根不可信。
      */
     public static boolean isMappingReady() {
-        ensurePackageInfoMaps();
-        return sInitialized && !mapsUnavailable() && (sFullOk || sTargetedOk);
+        return CACHE.current().trusted;
     }
 
     public static String getSrPackageName(int uid, String processName) {
-        ensurePackageInfoMaps();
-        if (mapsUnavailable()) {
-            return null;
-        }
-        if (RuntimeFileUtils.INSTANCE.toAppId(uid) >= AID_APP_START) {
-            final var processNameToPackageName = sSharedUserIdEnabledUidToProcessNamesToPackageName.get(uid);
-            if (processNameToPackageName == null) {
-                // user app
-                return sUidToSrPackageNames.get(uid);
-            } else {
-                // sharedUserId enabled user app
-                return processNameToPackageName.get(processName);
-            }
-        } else {
-            // system app
-            return sProcessNameToSystemSrPackageNames.get(processName);
-        }
+        return CACHE.current().lookup(uid, processName, false);
     }
 
     // 主体名（去掉下划线归一化后）到 uid 再到重定向包名的映射：失败返回 -1，绝不抛异常。
@@ -292,10 +223,9 @@ public class PackageInfoMapper {
                 return -1;
             }
         }
-        ensurePackageInfoMaps();
-        final var logFormatAppPrincipalNamesToUid = sLogFormatAppPrincipalNamesToUid;
-        if (logFormatAppPrincipalNamesToUid != null && logFormatAppPrincipalName != null) {
-            final var uid = logFormatAppPrincipalNamesToUid.get(logFormatAppPrincipalName);
+        final var maps = CACHE.current();
+        if (logFormatAppPrincipalName != null) {
+            final var uid = maps.principalUids.get(logFormatAppPrincipalName);
             if (uid != null) {
                 return uid;
             }
@@ -307,11 +237,7 @@ public class PackageInfoMapper {
         if (uid < 0) {
             return -1;
         }
-        final var uidToSrPackageNames = sUidToSrPackageNames;
-        if (uidToSrPackageNames == null) {
-            return -1;
-        }
-        return uidToSrPackageNames.get(uid) != null ? uid : -1;
+        return maps.redirected.get(uid) != null ? uid : -1;
     }
 
     /**
@@ -359,25 +285,7 @@ public class PackageInfoMapper {
 
     // getPackageStatus()、remountAll() 使用：进程号加读到的 uid 再到包名。
     public static String getPackageName(int uid, String processName) {
-        ensurePackageInfoMaps();
-        final var srPackageName = getSrPackageName(uid, processName);
-        if (srPackageName != null) return srPackageName;
-        if (mapsUnavailable()) {
-            return null;
-        }
-        if (RuntimeFileUtils.INSTANCE.toAppId(uid) >= AID_APP_START) {
-            final var processNameToPackageName = sSharedUserIdEnabledUidToProcessNamesToPackageName.get(uid);
-            if (processNameToPackageName == null) {
-                // user app
-                return sUidToPackageNames.get(uid);
-            } else {
-                // sharedUserId enabled user app
-                return processNameToPackageName.get(processName);
-            }
-        } else {
-            // system app
-            return sProcessNameToSystemPackageNames.get(processName);
-        }
+        return CACHE.current().lookup(uid, processName, true);
     }
 
     private static List<String> getProcessNames(String packageName, int userId) {

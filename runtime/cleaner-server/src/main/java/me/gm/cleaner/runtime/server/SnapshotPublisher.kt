@@ -1,7 +1,6 @@
 package me.gm.cleaner.runtime.server
 
 import android.util.Log
-import api.SystemService
 import me.gm.cleaner.core.storage.redirect.databus.DataBus
 import me.gm.cleaner.core.storage.redirect.domain.ConfiguredMountPointsSnapshot
 import me.gm.cleaner.core.storage.redirect.domain.PlatformCapabilities
@@ -27,19 +26,22 @@ import me.gm.cleaner.core.storage.redirect.databus.DataBusProtocol
 object SnapshotPublisher {
     private const val TAG = "SnapshotPublisher"
 
+    // 重挂载可能耗时，迟到的发布不得把更新的内存策略或总线快照覆盖回旧代。
+    private fun policyForPublication(applied: RedirectPolicySnapshot?): RedirectPolicySnapshot =
+        if (applied == null) VfsRuntimePolicy.refreshPolicy() else VfsRuntimePolicy.currentPolicy()
+
     /**
      * 发布全部快照。
      * 调用时机：服务器启动、Hook 重连成功后。
      */
+    @Synchronized
     fun publishAll(): Boolean {
         if (!DataBus.ensureInitialized()) {
             Log.w(TAG, "DataBus not available, skipping publishAll")
             return false
         }
 
-        val userIds = SystemService.getUserIdsNoThrow()
-        val policy = RuntimePolicyProjector.project(userIds)
-        VfsRuntimePolicy.updatePolicy(policy)
+        val policy = VfsRuntimePolicy.refreshPolicy()
 
         // 关键三件套批量提交：全部写入成功后才统一发信号，
         // 避免 Hook 观察到半批状态造成三层不一致。
@@ -68,12 +70,12 @@ object SnapshotPublisher {
     /**
      * 发布重定向策略快照。
      */
+    @Synchronized
     @JvmOverloads
     fun publishRedirectPolicy(policy: RedirectPolicySnapshot? = null): Boolean {
         if (!DataBus.ensureInitialized()) return false
 
-        val snapshot = policy ?: RuntimePolicyProjector.project(SystemService.getUserIdsNoThrow())
-        VfsRuntimePolicy.updatePolicy(snapshot)
+        val snapshot = policyForPublication(policy)
 
         val json = serializeRedirectPolicy(snapshot)
         val written = DataBus.writeSnapshot(DataBusProtocol.SNAPSHOT_REDIRECT_POLICY, json)
@@ -87,22 +89,15 @@ object SnapshotPublisher {
      *
      * 规则变更时必须保持两者 generation/publisherEpoch 一致，避免 Hook
      * 和 native 层看到来自不同策略代数的事实。
-     */
-    /**
-     * 使用同一份策略快照同时发布规则和 configured_mount_points。
      *
-     * 规则变更时必须保持两者 generation/publisherEpoch 一致，避免 Hook
-     * 和 native 层看到来自不同策略代数的事实。
-     *
-     * @param policy 传入时复用调用方已构建并更新到 VfsRuntimePolicy 的
-     *   同一份快照，保证 remount 与发布使用同一代策略（顺序治理）。
+     * @param policy 调用方已应用的策略。重挂载期间若策略已更新，发布最新代。
      */
+    @Synchronized
     @JvmOverloads
     fun publishStorageRedirectPolicySet(policy: RedirectPolicySnapshot? = null): Boolean {
         if (!DataBus.ensureInitialized()) return false
 
-        val snapshot = policy ?: RuntimePolicyProjector.project(SystemService.getUserIdsNoThrow())
-        VfsRuntimePolicy.updatePolicy(snapshot)
+        val snapshot = policyForPublication(policy)
         val batchResult = SnapshotBatchCommitter.commit(
             publications = listOf(
                 redirectPolicyPublication(snapshot),
@@ -119,14 +114,14 @@ object SnapshotPublisher {
      *
      * 用空策略显式通知 Hook/VFS 清理运行时能力，避免 server 退出后继续使用旧快照。
      */
+    @Synchronized
     fun publishStopped(): Boolean {
         if (!DataBus.ensureInitialized()) {
             Log.w(TAG, "DataBus not available, skipping publishStopped")
             return false
         }
 
-        val snapshot = RuntimePolicyProjector.projectStopped()
-        VfsRuntimePolicy.updatePolicy(snapshot)
+        val snapshot = VfsRuntimePolicy.stopPolicy()
 
         val batchResult = SnapshotBatchCommitter.commit(
             publications = listOf(
@@ -145,12 +140,12 @@ object SnapshotPublisher {
     /**
      * 发布只读配置快照。
      */
+    @Synchronized
     @JvmOverloads
     fun publishReadOnly(policy: RedirectPolicySnapshot? = null): Boolean {
         if (!DataBus.ensureInitialized()) return false
 
-        val snapshot = policy ?: RuntimePolicyProjector.project(SystemService.getUserIdsNoThrow())
-        VfsRuntimePolicy.updatePolicy(snapshot)
+        val snapshot = policyForPublication(policy)
 
         val json = serializeReadOnly(snapshot)
         val written = DataBus.writeSnapshot(DataBusProtocol.SNAPSHOT_READ_ONLY, json)
@@ -162,12 +157,12 @@ object SnapshotPublisher {
     /**
      * 发布配置挂载点快照。
      */
+    @Synchronized
     @JvmOverloads
     fun publishConfiguredMountPoints(policy: RedirectPolicySnapshot? = null): Boolean {
         if (!DataBus.ensureInitialized()) return false
 
-        val snapshot = policy ?: RuntimePolicyProjector.project(SystemService.getUserIdsNoThrow())
-        VfsRuntimePolicy.updatePolicy(snapshot)
+        val snapshot = policyForPublication(policy)
         val mountPoints = RedirectPolicyDeriver.buildConfiguredMountPoints(snapshot)
 
         val json = serializeConfiguredMountPoints(mountPoints)
