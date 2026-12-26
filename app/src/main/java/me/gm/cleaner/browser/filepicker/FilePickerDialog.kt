@@ -11,7 +11,6 @@ import androidx.lifecycle.asLiveData
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import me.gm.cleaner.R
 import me.gm.cleaner.browser.filepicker.FilePickerDialog.Companion.InputMode.Companion.INPUT_MODE_FILE_LIST
-import me.gm.cleaner.browser.filepicker.FilePickerDialog.Companion.InputMode.Companion.INPUT_MODE_KEY
 import me.gm.cleaner.browser.filepicker.FilePickerDialog.Companion.InputMode.Companion.INPUT_MODE_TEXT
 import me.gm.cleaner.browser.filepicker.FilePickerDialog.Companion.SelectType.Companion.SELECT_FILE_AND_FOLDER
 import me.gm.cleaner.browser.filepicker.FilePickerDialog.Companion.SelectType.Companion.SELECT_FOLDER
@@ -40,7 +39,10 @@ class FilePickerDialog : AppCompatDialogFragment() {
             }
             selectPath(viewModel.path)
         } else {
-            inputMode = savedInstanceState.getInt(INPUT_MODE_KEY)
+            inputMode = when (savedInstanceState.getInt(INPUT_MODE_KEY)) {
+                INPUT_MODE_TEXT -> INPUT_MODE_TEXT
+                else -> INPUT_MODE_FILE_LIST
+            }
         }
     }
 
@@ -74,7 +76,7 @@ class FilePickerDialog : AppCompatDialogFragment() {
             }
         )
         headerToggleButton.setOnClickListener {
-            inputMode = 1 xor inputMode
+            inputMode = if (inputMode == INPUT_MODE_FILE_LIST) INPUT_MODE_TEXT else INPUT_MODE_FILE_LIST
             headerToggleButton.setImageResource(
                 when (inputMode) {
                     INPUT_MODE_FILE_LIST -> R.drawable.ic_outline_edit_24
@@ -172,11 +174,12 @@ class FilePickerDialog : AppCompatDialogFragment() {
             }
         }
 
+        private const val INPUT_MODE_KEY = "INPUT_MODE_KEY"
+
         @IntDef(value = [INPUT_MODE_FILE_LIST, INPUT_MODE_TEXT])
         @Retention(AnnotationRetention.SOURCE)
         annotation class InputMode {
             companion object {
-                const val INPUT_MODE_KEY: String = "INPUT_MODE_KEY"
 
                 /** File picker will start with file list view.  */
                 const val INPUT_MODE_FILE_LIST: Int = 0

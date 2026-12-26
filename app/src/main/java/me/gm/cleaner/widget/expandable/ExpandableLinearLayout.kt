@@ -10,7 +10,7 @@ import androidx.annotation.StyleRes
 import androidx.core.view.children
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.RecyclerView
-import com.google.android.material.animation.AnimationUtils
+import android.view.animation.LinearInterpolator
 import me.gm.cleaner.util.colorPrimary
 import me.gm.cleaner.util.shortAnimTime
 import me.gm.cleaner.util.textColorPrimary
@@ -63,7 +63,7 @@ class ExpandableLinearLayout @JvmOverloads constructor(
     private var animatedValue: Float = 1F
     private var animator: ValueAnimator = ValueAnimator.ofFloat(0F, 1F).apply {
         duration = context.shortAnimTime
-        interpolator = AnimationUtils.LINEAR_INTERPOLATOR
+        interpolator = LinearInterpolator()
         addUpdateListener { valueAnimator ->
             this@ExpandableLinearLayout.animatedValue = valueAnimator.animatedValue as Float
             requestLayout()

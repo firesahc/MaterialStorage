@@ -180,11 +180,7 @@ public class SimpleListDiffer<T> {
                             @NonNull AsyncDifferConfig<T> config) {
         mUpdateCallback = listUpdateCallback;
         mConfig = config;
-        if (config.getMainThreadExecutor() != null) {
-            mMainThreadExecutor = config.getMainThreadExecutor();
-        } else {
-            mMainThreadExecutor = sMainThreadExecutor;
-        }
+        mMainThreadExecutor = sMainThreadExecutor;
     }
 
     @Nullable

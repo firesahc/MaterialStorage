@@ -339,7 +339,7 @@ class StorageRedirectViewModel(private val application: Application, state: Save
             }
         }
 
-    internal val associationLiveData = MutableLiveData<PackageAssociations>()
+    internal val associationLiveData = MutableLiveData<PackageAssociations?>()
     internal var associations: PackageAssociations?
         get() = associationLiveData.value
         set(value) { associationLiveData.value = value }
