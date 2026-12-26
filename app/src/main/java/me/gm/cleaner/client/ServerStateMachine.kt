@@ -2,6 +2,9 @@ package me.gm.cleaner.client
 
 import android.content.Context
 import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
+import me.gm.cleaner.starter.BootStartup
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,10 +32,12 @@ import me.gm.cleaner.core.common.err.ErrorEvent
  * - Binder 死亡后的失败恢复协调
  * - 通过启动 generation 让停止操作失效正在进行的启动流程
  *
- * 自动启动入口只属于 BootCompleteReceiver，状态机不读取 start_on_boot。
+ * 广播与提前到达的启动信号共用本次开机目标。
  */
 enum class ServerState {
     STOPPED,
+    CHECKING,
+    RECONNECTING,
     STARTING,
     RUNNING,
     FAILED
@@ -72,6 +77,7 @@ object ServerStateMachine {
     fun init(context: Context) {
         appContext = context.applicationContext
         ServiceBootStateStore.ensureInitialized(context)
+        markCheckingIfRequested()
         startWatchdog()
         if (BuildConfig.DEBUG) Log.d(TAG, "initialized")
     }
@@ -206,6 +212,12 @@ object ServerStateMachine {
     private fun supervisor(context: Context) =
         SupervisorFiles(context.createDeviceProtectedStorageContext().filesDir)
 
+    internal fun markCheckingIfRequested() = synchronized(lifecycle) {
+        if (ServiceBootStateStore.shouldRun()) {
+            _state.compareAndSet(ServerState.STOPPED, ServerState.CHECKING)
+        }
+    }
+
     suspend fun start(source: StartSource, context: Context): Boolean =
         coordinate(context, source.toLaunchReason(), source)
 
@@ -233,9 +245,16 @@ object ServerStateMachine {
                 return@withContext true
             }
             lifecycle.joinOrStart(
-                start = { _state.value = ServerState.STARTING },
+                start = { _state.value = ServerState.CHECKING },
                 run = { generation ->
-                    CleanerServerLauncher.launch(app, reason) { isLaunchValid(generation) }
+                    CleanerServerLauncher.launch(app, reason, onRoute = { existing ->
+                        synchronized(lifecycle) {
+                            if (isLaunchValid(generation)) {
+                                _state.compareAndSet(ServerState.CHECKING,
+                                    if (existing) ServerState.RECONNECTING else ServerState.STARTING)
+                            }
+                        }
+                    }) { isLaunchValid(generation) }
                 },
                 finish = {
                     val alive = ServiceBootStateStore.shouldRun() && CleanerServerLauncher.isServerAlive()
@@ -302,6 +321,11 @@ object ServerStateMachine {
 
     fun onXposedConnected(changed: Boolean) {
         if (BuildConfig.DEBUG) Log.d(TAG, "onXposedConnected: $changed")
+        // 已鉴权的注册可能早于 Application.onCreate，在主线程初始化完成后再检查。
+        if (changed) Handler(Looper.getMainLooper()).post {
+            val context = appContext ?: return@post
+            if (XposedConnectionState.isConnected.value) BootStartup.onMediaConnected(context)
+        }
     }
 
     fun reset() {

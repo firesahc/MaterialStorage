@@ -61,8 +61,7 @@ class AppListFragment : BaseServiceSettingsFragment() {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 ConfiguredPolicyStoreProvider.instance.snapshots.collect {
                     val (serverState, xposedConnected) = currentServerInputs()
-                    statusController.refresh(lifecycleScope, serverState, xposedConnected)
-                    statusController.render(serverState, xposedConnected)
+                    statusController.refresh(viewLifecycleOwner.lifecycleScope, serverState, xposedConnected)
                 }
             }
         }
@@ -142,6 +141,7 @@ class AppListFragment : BaseServiceSettingsFragment() {
         // Toggle service button — start or stop
         btnToggleServer?.setOnClickListener {
             val serverState = ServerStateMachine.state.value
+            if (serverState.awaitingConnection) return@setOnClickListener
             if (ServerStateMachine.isSessionManuallyStopped ||
                 serverState == ServerState.STOPPED ||
                 serverState == ServerState.FAILED
@@ -194,18 +194,13 @@ class AppListFragment : BaseServiceSettingsFragment() {
         }
 
         // 用 ServerStateMachine + XposedConnectionState 的 Flow combine 驱动状态卡
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 combine(
                     ServerStateMachine.state,
                     XposedConnectionState.isConnected
                 ) { serverState, xposedConnected ->
-                    // 服务器刚进入运行态 → 异步加载编排状态；非运行态直接渲染 fallback。
-                    if (serverState == ServerState.RUNNING) {
-                        statusController.refresh(lifecycleScope, serverState, xposedConnected)
-                    } else {
-                        statusController.render(serverState, xposedConnected)
-                    }
+                    statusController.refresh(viewLifecycleOwner.lifecycleScope, serverState, xposedConnected)
                 }.collect { }
             }
         }
@@ -213,8 +208,7 @@ class AppListFragment : BaseServiceSettingsFragment() {
         // Observe preferences changes → refresh rule count, mount list, and status display
         ServicePreferences.preferencesChangeLiveData.observe(viewLifecycleOwner) {
             currentServerInputs().let { (serverState, xposedConnected) ->
-                statusController.refresh(lifecycleScope, serverState, xposedConnected)
-                statusController.render(serverState, xposedConnected)
+                statusController.refresh(viewLifecycleOwner.lifecycleScope, serverState, xposedConnected)
             }
         }
 
@@ -243,7 +237,7 @@ class AppListFragment : BaseServiceSettingsFragment() {
         viewModel.loadApps()
         if (::statusController.isInitialized) {
             currentServerInputs().let { (serverState, xposedConnected) ->
-                statusController.refresh(lifecycleScope, serverState, xposedConnected)
+                statusController.refresh(viewLifecycleOwner.lifecycleScope, serverState, xposedConnected)
             }
         }
     }

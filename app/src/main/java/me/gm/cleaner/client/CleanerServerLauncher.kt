@@ -36,7 +36,9 @@ object CleanerServerLauncher {
         pending.invokeOnCancellation { task.cancel(true) }
     }
 
-    internal suspend fun launch(context: Context, reason: LaunchReason, valid: () -> Boolean): Boolean {
+    internal suspend fun launch(
+        context: Context, reason: LaunchReason, onRoute: (Boolean) -> Unit, valid: () -> Boolean
+    ): Boolean {
         val files = SupervisorFiles(context.createDeviceProtectedStorageContext().filesDir)
         val start = SystemClock.elapsedRealtime()
         var stage = "check"
@@ -52,7 +54,9 @@ object CleanerServerLauncher {
                 // 上一代正在优雅退出，等待释放旧锁，禁止覆盖当前有效实例。
                 while (valid() && files.held() && files.current() == null) delay(100)
                 if (!valid()) return@withTimeoutOrNull false
-                if (files.held()) {
+                val existing = files.held()
+                onRoute(existing)
+                if (existing) {
                     enter("rebind")
                     files.requestBinder()
                 } else {

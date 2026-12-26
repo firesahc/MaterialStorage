@@ -5,20 +5,21 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-/**
- * 应用列表加载顺序的纯策略（无 Android 依赖，可 JVM 单测）。
- *
- * 旧顺序把列表加载串在服务恢复之后；服务未存活时 `recoverIfTargetRunning`
- * 会走完整启动流程，慢路径可能阻塞 10 秒以上。而主界面的"已配置应用"只依赖
- * 本地配置 + PackageManager，不需要服务在线。
- *
- * 新顺序：先出列表（服务不可用走本地降级），再恢复服务；只有首轮是本地降级
- * 且恢复成功时才补一次全量重载。
- */
 internal object AppListLoadPlan {
+    /** 列表与恢复并发，首轮直接发布。仅本地降级且恢复成功时补一次全量。 */
+    suspend fun loadWithRecovery(
+        load: suspend () -> Boolean,
+        recover: suspend () -> Boolean,
+    ) = coroutineScope {
+        val recovery = async { recover() }
+        val full = load()
+        if (shouldReloadAfterRecovery(full, recovery.await())) load()
+    }
+
     /** 本地枚举可能不全，空快照也不能作为所有包都已卸载的证据。 */
     inline fun uninstalledCandidates(
         full: Boolean,

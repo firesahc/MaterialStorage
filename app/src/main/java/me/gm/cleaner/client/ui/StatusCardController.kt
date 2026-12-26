@@ -1,14 +1,18 @@
 package me.gm.cleaner.client.ui
 
 import android.content.res.ColorStateList
+import android.util.Log
 import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
+import me.gm.cleaner.BuildConfig
 import me.gm.cleaner.R
 import me.gm.cleaner.client.CleanerClient
 import me.gm.cleaner.client.CleanerServerLauncher
@@ -42,6 +46,9 @@ data class StatusCardViews(
     val statusCause: TextView?,
 )
 
+internal val ServerState.awaitingConnection: Boolean
+    get() = this == ServerState.CHECKING || this == ServerState.RECONNECTING
+
 /** 状态卡单层行（ViewState 的一部分，与展示顺序一致）。 */
 data class StatusLayerRow(
     val name: String,
@@ -61,6 +68,7 @@ data class StatusCardViewState(
     val toggleLabel: String,
     val detailsAvailable: Boolean,
     val manuallyStopped: Boolean,
+    val toggleEnabled: Boolean = true,
 )
 
 /**
@@ -92,6 +100,13 @@ class StatusCardController(
 
     private var views: StatusCardViews? = null
     private var detailsAvailable = false
+    private var refreshJob: Job? = null
+
+    private fun clearSnapshot() {
+        refreshJob?.cancel()
+        refreshJob = null
+        orchestratedStatus = null
+    }
 
     fun attach(v: StatusCardViews) {
         views = v
@@ -99,6 +114,7 @@ class StatusCardController(
     }
 
     fun detach() {
+        clearSnapshot()
         views = null
     }
 
@@ -118,12 +134,18 @@ class StatusCardController(
         serverState: ServerState,
         xposedConnected: Boolean,
     ) {
-        scope.launch(Dispatchers.IO) {
-            val status = runCatching { getOrchestratedStatus() }.getOrNull()
-            withContext(Dispatchers.Main) {
-                orchestratedStatus = status
-                render(serverState, xposedConnected)
+        // 立即显示连接阶段。旧 Binder 的慢回包不得覆盖新的连接状态。
+        render(serverState, xposedConnected)
+        if (serverState != ServerState.RUNNING) return
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
+            // 首帧的生命周期、配置与状态流会连续要求刷新，合并同一轮的请求。
+            yield()
+            val status = withContext(Dispatchers.IO) {
+                runCatching { getOrchestratedStatus() }.getOrNull()
             }
+            orchestratedStatus = status
+            render(serverState, xposedConnected)
         }
     }
 
@@ -132,10 +154,14 @@ class StatusCardController(
      * 守卫未通过（Fragment 不在位 / 视图已销毁）时返回 null 并丢弃。
      */
     fun render(serverState: ServerState, xposedConnected: Boolean): StatusCardViewState? {
+        if (serverState != ServerState.RUNNING) clearSnapshot()
         if (!guard()) return null
         val v = views ?: return null
         val state = buildViewState(serverState, xposedConnected)
         bind(v, state)
+        if (BuildConfig.DEBUG) {
+            Log.d("MC/StatusCard", "phase=$serverState health=${orchestratedStatus?.health} enabled=${state.toggleEnabled}")
+        }
         return state
     }
 
@@ -159,9 +185,24 @@ class StatusCardController(
             )
         }
 
+        val toggleLabel = ServiceStatusFormatter.toggleLabel(s, serverState)
+        if (serverState.awaitingConnection) {
+            val (dotIcon, dotColor) = ServiceStatusFormatter.fallbackDotRes(serverState)
+            return StatusCardViewState(
+                title = s.get(ServiceStatusFormatter.fallbackTitleRes(serverState)),
+                subtitle = ServiceStatusFormatter.fallbackSubtitle(s, serverState, configured),
+                rows = emptyList(),
+                cause = null,
+                dotIconRes = dotIcon,
+                dotColorRes = dotColor,
+                toggleLabel = toggleLabel,
+                detailsAvailable = false,
+                manuallyStopped = false,
+                toggleEnabled = false,
+            )
+        }
         val rootAvailable = isRoot()
         val orchestrated = orchestratedStatus.takeIf { serverState == ServerState.RUNNING }
-        val toggleLabel = ServiceStatusFormatter.toggleLabel(s, serverState)
         if (orchestrated == null) {
             val layerNames = layerNames()
             val fallbackRows = ServiceStatusFormatter.fallbackRows(s, serverState, rootAvailable, xposedConnected)
@@ -246,6 +287,7 @@ class StatusCardController(
         v.statusTitle?.text = state.title
         v.statusSubtitle?.text = state.subtitle
         v.btnToggleServer?.text = state.toggleLabel
+        v.btnToggleServer?.isEnabled = state.toggleEnabled
 
         detailsAvailable = state.detailsAvailable
         renderDetailsExpansion()

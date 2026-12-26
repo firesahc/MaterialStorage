@@ -154,6 +154,9 @@
     <string name="service_status_ready_title">Storage redirect is ready</string>
     <string name="service_status_degraded_title">Storage redirect is degraded</string>
     <string name="service_status_unavailable_title">Storage redirect unavailable</string>
+    <string name="service_status_checking_title">Checking storage service status</string>
+    <string name="service_status_reconnecting_title">Reconnecting to storage service</string>
+    <string name="btn_wait_service">Wait</string>
     <string name="service_status_starting_title">Storage redirect starting</string>
     <string name="service_status_reading_title">Reading runtime status</string>
     <string name="service_status_start_failed_title">Storage redirect failed to start</string>

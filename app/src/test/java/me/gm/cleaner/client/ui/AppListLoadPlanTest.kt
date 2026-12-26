@@ -134,6 +134,38 @@ class AppListLoadPlanTest {
     }
 
     @Test
+    fun `列表扫描与连接恢复并行且降级首轮先于慢恢复发布`() = runBlocking {
+        val listStarted = CompletableDeferred<Unit>()
+        val recoveryStarted = CompletableDeferred<Unit>()
+        val releaseList = CompletableDeferred<Unit>()
+        val releaseRecovery = CompletableDeferred<Boolean>()
+        val firstPublished = CompletableDeferred<Unit>()
+        var published = 0
+        val job = async {
+            AppListLoadPlan.loadWithRecovery(load = {
+                listStarted.complete(Unit)
+                releaseList.await()
+                published++
+                firstPublished.complete(Unit)
+                published > 1
+            }, recover = {
+                recoveryStarted.complete(Unit)
+                releaseRecovery.await()
+            })
+        }
+        kotlinx.coroutines.withTimeout(5_000) {
+            listStarted.await()
+            recoveryStarted.await()
+            releaseList.complete(Unit)
+            firstPublished.await()
+            assertEquals(1, published)
+            releaseRecovery.complete(true)
+            job.await()
+        }
+        assertEquals(2, published)
+    }
+
+    @Test
     fun `首轮全量且恢复成功不重载`() {
         assertFalse(AppListLoadPlan.shouldReloadAfterRecovery(true, true))
     }

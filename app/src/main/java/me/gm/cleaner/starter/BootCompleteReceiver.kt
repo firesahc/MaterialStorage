@@ -20,6 +20,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import me.gm.cleaner.BuildConfig
+import me.gm.cleaner.client.CleanerServerLauncher
 import me.gm.cleaner.client.BootTargetSource
 import me.gm.cleaner.client.BootTargetState
 import me.gm.cleaner.client.LaunchReason
@@ -62,15 +63,7 @@ class BootCompleteReceiver : BroadcastReceiver() {
             return
         }
 
-        // 广播只负责提交运行目标。慢 Shell 和多轮退避不能占用广播生命周期。
-        val scheduler = context.getSystemService(JobScheduler::class.java)
-        val job = JobInfo.Builder(
-            BOOT_JOB, ComponentName(context, BootLaunchJob::class.java)
-        ).setOverrideDeadline(0).build()
-        val scheduled = runCatching {
-            scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS
-        }.getOrDefault(false)
-        if (!scheduled) {
+        if (!BootStartup.schedule(context)) {
             val pending = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {
@@ -84,7 +77,43 @@ class BootCompleteReceiver : BroadcastReceiver() {
         }
     }
 
-    private companion object { const val BOOT_JOB = 7041 }
+}
+
+internal object BootStartup {
+    private const val BOOT_JOB = 7041
+
+    // 只填补广播尚未到达的空档，避免覆盖本次开机中用户已经做出的选择。
+    private fun claim(trigger: String): Boolean {
+        if (!CleanerServerLauncher.isOwnerUser || !RootPreferences.isStartOnBoot) return false
+        if (!ServiceBootStateStore.claimEarlyBoot()) return false
+        Log.i("MC/BootState", "early boot trigger=$trigger")
+        ServerStateMachine.markCheckingIfRequested()
+        return true
+    }
+
+    fun onHomeOpened(context: Context) {
+        if (claim("home")) schedule(context)
+        // 即使调度失败，首页也会与列表加载并行恢复当前目标。
+    }
+
+    fun onMediaConnected(context: Context) {
+        if (claim("media") && !schedule(context)) {
+            CoroutineScope(Dispatchers.IO).launch {
+                ServerStateMachine.recoverIfTargetRunning(context, LaunchReason.BOOT)
+            }
+        }
+    }
+
+    fun schedule(context: Context): Boolean {
+        if (CleanerServerLauncher.isServerAlive()) return true
+        return runCatching {
+            val scheduler = context.getSystemService(JobScheduler::class.java)
+            val job = JobInfo.Builder(
+                BOOT_JOB, ComponentName(context, BootLaunchJob::class.java)
+            ).setOverrideDeadline(0).build()
+            scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS
+        }.getOrDefault(false)
+    }
 }
 
 /** 锁屏和解锁广播共用同一个任务 ID。任务被替换只取消等待者，不取消共享启动。 */

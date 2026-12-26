@@ -127,6 +127,9 @@
     <string name="service_status_ready_title">存储重定向已就绪</string>
     <string name="service_status_degraded_title">存储重定向降级运行</string>
     <string name="service_status_unavailable_title">存储重定向不可用</string>
+    <string name="service_status_checking_title">正在检查存储服务状态</string>
+    <string name="service_status_reconnecting_title">正在重新连接存储服务</string>
+    <string name="btn_wait_service">请稍候</string>
     <string name="service_status_starting_title">存储重定向正在启动</string>
     <string name="service_status_reading_title">正在读取运行状态</string>
     <string name="service_status_start_failed_title">存储重定向启动失败</string>

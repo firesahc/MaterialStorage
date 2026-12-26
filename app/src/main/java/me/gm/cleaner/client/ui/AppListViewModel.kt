@@ -24,14 +24,8 @@ class AppListViewModel(application: Application) : AppListViewModelBase(applicat
         }
         loadJob = viewModelScope.launch {
             if (BuildConfig.DEBUG) Log.i("CleanerTest", "AppListViewModel.loadApps: start")
-            _appsFlow.value = AppListState.Loading
-            // 先出列表：服务不可用时走本地降级，不把列表卡在服务恢复之后。
-            val isFullList = loadAppsCommon()
-            val recovered = ServerStateMachine.recoverIfTargetRunning(
-                getApplication(), LaunchReason.RECOVERY
-            )
-            if (AppListLoadPlan.shouldReloadAfterRecovery(isFullList, recovered)) {
-                loadAppsCommon()
+            AppListLoadPlan.loadWithRecovery(load = ::loadAppsCommon) {
+                ServerStateMachine.recoverIfTargetRunning(getApplication(), LaunchReason.RECOVERY)
             }
         }
     }

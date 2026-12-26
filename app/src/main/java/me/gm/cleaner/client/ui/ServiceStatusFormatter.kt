@@ -322,10 +322,10 @@ object ServiceStatusFormatter {
     }
 
     fun toggleLabel(s: StatusStrings, serverState: ServerState): String = s.get(
-        if (serverState == ServerState.RUNNING || serverState == ServerState.STARTING) {
-            R.string.btn_stop_service
-        } else {
-            R.string.btn_start_service
+        when (serverState) {
+            ServerState.CHECKING, ServerState.RECONNECTING -> R.string.btn_wait_service
+            ServerState.RUNNING, ServerState.STARTING -> R.string.btn_stop_service
+            ServerState.STOPPED, ServerState.FAILED -> R.string.btn_start_service
         }
     )
 
@@ -343,10 +343,12 @@ object ServiceStatusFormatter {
     // ── fallback（orchestrated 不可用）─────────────────────────────
 
     fun fallbackTitleRes(serverState: ServerState): Int = when (serverState) {
+        ServerState.CHECKING -> R.string.service_status_checking_title
+        ServerState.RECONNECTING -> R.string.service_status_reconnecting_title
         ServerState.STARTING -> R.string.service_status_starting_title
         ServerState.RUNNING -> R.string.service_status_reading_title
         ServerState.FAILED -> R.string.service_status_start_failed_title
-        else -> R.string.service_status_not_running_title
+        ServerState.STOPPED -> R.string.service_status_not_running_title
     }
 
     fun fallbackSubtitle(s: StatusStrings, serverState: ServerState, configured: Int): String = when {
@@ -425,7 +427,7 @@ object ServiceStatusFormatter {
     }
 
     fun fallbackDotRes(serverState: ServerState): Pair<Int, Int> = when (serverState) {
-        ServerState.RUNNING -> R.drawable.ic_baseline_error_24 to android.R.color.holo_orange_dark
+        ServerState.CHECKING, ServerState.RECONNECTING, ServerState.RUNNING,
         ServerState.STARTING -> R.drawable.ic_baseline_error_24 to android.R.color.holo_orange_dark
         else -> R.drawable.ic_baseline_error_24 to android.R.color.holo_red_dark
     }

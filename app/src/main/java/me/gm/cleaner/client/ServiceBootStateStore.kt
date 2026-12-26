@@ -62,6 +62,13 @@ object ServiceBootStateStore {
         }
     }
 
+    internal fun claimEarlyBoot(): Boolean = synchronized(this) {
+        val bootId = resetIfBootChangedLocked()
+        if (!canClaimEarlyBoot(bootId, targetStateLocked())) return@synchronized false
+        setTargetLocked(BootTargetState.RUNNING, BootTargetSource.BOOT, bootId)
+        true
+    }
+
     fun initializeForBoot(startOnBoot: Boolean): BootTargetState = synchronized(this) {
         resetIfBootChangedLocked()
         val current = targetStateLocked()
@@ -94,8 +101,9 @@ object ServiceBootStateStore {
             ?: BootTargetState.NONE
     }
 
-    private fun setTargetLocked(state: BootTargetState, source: BootTargetSource) {
-        val bootId = readBootId()
+    private fun setTargetLocked(
+        state: BootTargetState, source: BootTargetSource, bootId: String = readBootId()
+    ) {
         preferencesOrThrow().edit {
             putString(KEY_BOOT_ID, bootId)
             if (state == BootTargetState.NONE) {
@@ -137,3 +145,6 @@ object ServiceBootStateStore {
         return bootId.ifBlank { "unknown" }
     }
 }
+
+internal fun canClaimEarlyBoot(bootId: String, target: BootTargetState): Boolean =
+    bootId.isNotBlank() && bootId != "unknown" && target == BootTargetState.NONE

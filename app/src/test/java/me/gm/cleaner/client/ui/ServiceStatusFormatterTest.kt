@@ -6,6 +6,7 @@ import me.gm.cleaner.client.OrchestratedLayerStatus
 import me.gm.cleaner.client.OrchestratedRuntimeStatus
 import me.gm.cleaner.client.ServerState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -275,6 +276,28 @@ class ServiceStatusFormatterTest {
     }
 
     @Test
+    fun `检查和重连期间区分状态且禁用启停和未确认详情`() {
+        val controller = StatusCardController(
+            strings = fake,
+            getOrchestratedStatus = { null },
+            isRoot = { error("尚未确认连接") },
+            configuredCount = { 2 },
+            isManuallyStopped = { false },
+        )
+        for ((phase, title) in listOf(
+            ServerState.CHECKING to R.string.service_status_checking_title,
+            ServerState.RECONNECTING to R.string.service_status_reconnecting_title,
+        )) {
+            val state = controller.buildViewState(phase, xposedConnected = false)
+            assertEquals(fake.get(title), state.title)
+            assertFalse(state.toggleEnabled)
+            assertFalse(state.detailsAvailable)
+            assertTrue(state.rows.isEmpty())
+            assertNull(state.cause)
+        }
+    }
+
+    @Test
     fun `controller 手动停止分支吐停止态且无行`() {
         val controller = StatusCardController(
             strings = fake,
@@ -286,6 +309,7 @@ class ServiceStatusFormatterTest {
         )
         val state = controller.buildViewState(ServerState.RUNNING, xposedConnected = true)
         assertTrue(state.manuallyStopped)
+        assertTrue(state.toggleEnabled)
         assertTrue(state.rows.isEmpty())
         assertNull(state.cause)
         assertEquals("stopped_title", state.title)
