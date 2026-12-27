@@ -17,6 +17,7 @@ $targets = @(
     @{ Kind = 'run-as'; Path = 'files/storage_redirect' },
     @{ Kind = 'run-as'; Path = 'files/read_only' },
     @{ Kind = 'run-as'; Path = 'files/deny_list' },
+    @{ Kind = 'run-as'; Path = '/data/user_de/0/me.gm.cleaner/files/behavior.json' },
     @{ Kind = 'shell'; Path = '/data/local/tmp/cleaner/bus/snapshots/redirect_policy.json' },
     @{ Kind = 'shell'; Path = '/data/local/tmp/cleaner/bus/snapshots/read_only.json' },
     @{ Kind = 'shell'; Path = '/data/local/tmp/cleaner/bus/snapshots/configured_mount_points.json' }

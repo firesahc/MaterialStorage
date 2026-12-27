@@ -472,32 +472,6 @@ class FileConfiguredPolicyStore(
         writeUtf8Atomically(readOnlyFile, json.toString())
     }
 
-    private fun writeUtf8Atomically(file: File, content: String) {
-        val parent = file.parentFile ?: baseDir
-        if (!parent.exists() && !parent.mkdirs() && !parent.exists()) throw IOException("无法创建目录: ${parent.path}")
-        val tmp = File(parent, "${file.name}.${System.nanoTime()}.tmp")
-        try {
-            FileOutputStream(tmp).use { output ->
-                output.write(content.toByteArray(Charsets.UTF_8))
-                output.flush()
-                output.fd.sync()
-            }
-            try {
-                Files.move(
-                    tmp.toPath(),
-                    file.toPath(),
-                    StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-            } catch (error: AtomicMoveNotSupportedException) {
-                throw IOException("配置文件系统不支持原子替换: ${file.path}", error)
-            }
-        } catch (e: Exception) {
-            tmp.delete()
-            throw e
-        }
-    }
-
     private fun emptyEnvelope() = StoragePolicyEnvelope()
 
     private fun normalizeRedirectEnvelope(envelope: StoragePolicyEnvelope): StoragePolicyEnvelope {
@@ -605,5 +579,31 @@ class FileConfiguredPolicyStore(
     private companion object {
         const val STORAGE_REDIRECT_FILE = "storage_redirect"
         const val READ_ONLY_FILE = "read_only"
+    }
+}
+
+internal fun writeUtf8Atomically(file: File, content: String) {
+    val parent = file.parentFile ?: throw IOException("Missing parent")
+    if (!parent.exists() && !parent.mkdirs() && !parent.exists()) throw IOException("无法创建目录: ${parent.path}")
+    val tmp = File(parent, "${file.name}.${System.nanoTime()}.tmp")
+    try {
+        FileOutputStream(tmp).use { output ->
+            output.write(content.toByteArray(Charsets.UTF_8))
+            output.flush()
+            output.fd.sync()
+        }
+        try {
+            Files.move(
+                tmp.toPath(),
+                file.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } catch (error: AtomicMoveNotSupportedException) {
+            throw IOException("配置文件系统不支持原子替换: ${file.path}", error)
+        }
+    } catch (e: Exception) {
+        tmp.delete()
+        throw e
     }
 }
