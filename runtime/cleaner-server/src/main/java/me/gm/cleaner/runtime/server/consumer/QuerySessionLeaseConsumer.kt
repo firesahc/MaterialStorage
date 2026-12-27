@@ -83,7 +83,7 @@ object QuerySessionLeaseConsumer {
         val policy = VfsRuntimePolicy.currentPolicy()
         if (!policy.behavior.behaviorTrusted) return 0
         val before = synchronized(leaseLock) { writes }
-        val files = DataBus.readCompleteLeases(CATEGORY)
+        val files = DataBus.readLeaseFiles(CATEGORY, requireComplete = true)
         if (files.isEmpty()) return 0
         val active = mutableSetOf<String>()
         val remove = mutableListOf<String>()

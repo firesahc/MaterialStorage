@@ -547,13 +547,10 @@ object DataBus {
         return file.readText(Charsets.UTF_8)
     }
 
-    fun readLeaseFiles(category: String): List<DataBusProtocol.EventFile> =
-        DataBusLease.readLeaseFiles(category)
-
-    /** 目录回收需要全量占用信息，任一租约读取失败时本轮不执行任何动作。 */
-    fun readCompleteLeases(category: String) = DataBusLease.readLeaseFiles(category, requireComplete = true)
-
-    // 事件序号分配与原子落盘见 DataBusEventWriter（实现，含序号水位观测）。
+    /** 目录回收必须要求完整扫描，任一租约读取失败时本轮不执行任何动作。 */
+    @JvmOverloads
+    fun readLeaseFiles(category: String, requireComplete: Boolean = false): List<DataBusProtocol.EventFile> =
+        DataBusLease.readLeaseFiles(category, requireComplete)
 
     fun deleteLeaseFile(category: String, name: String): Boolean =
         DataBusLease.deleteLeaseFile(category, name)
