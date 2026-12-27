@@ -1,5 +1,23 @@
 package me.gm.cleaner.runtime.server.recording
 
+import api.SystemService
+
+internal fun withUninstalledPackages(names: Collection<String>, action: (Set<String>) -> Unit) =
+    pruneUninstalledRecords(
+        recorded = names,
+        users = SystemService::activeUserIdsOrThrow,
+        packages = SystemService::installedPackageNamesOrThrow,
+        installed = { name, id -> SystemService.getPackageInfo(name, 0, id) != null },
+        delete = action,
+    )
+
+fun confirmUninstalled(names: Array<String>): Boolean {
+    if (names.isEmpty() || names.any { it.isBlank() }) return false
+    var confirmed = false
+    withUninstalledPackages(names.asList()) { confirmed = it == names.toSet() }
+    return confirmed
+}
+
 /** 盘点完整且删除候选逐包复核后，才允许执行一次删除。 */
 internal fun pruneUninstalledRecords(
     recorded: Collection<String>,

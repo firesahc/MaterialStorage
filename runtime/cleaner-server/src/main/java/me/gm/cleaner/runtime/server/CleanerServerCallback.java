@@ -6,6 +6,7 @@ import android.system.Os;
 import android.util.Log;
 
 import api.SystemService;
+import me.gm.cleaner.runtime.server.consumer.QuerySessionLeaseConsumer;
 import me.gm.cleaner.core.common.RuntimeFileUtils;
 import me.gm.cleaner.core.storage.redirect.databus.DataBus;
 import me.gm.cleaner.server.ICleanerServerCallback;
@@ -107,7 +108,7 @@ public class CleanerServerCallback extends ICleanerServerCallback.Stub {
     @Override
     public boolean writeDataBusLease(String category, String key, String content) {
         enforceHookCaller("writeDataBusLease");
-        return DataBus.INSTANCE.writeLease(category, key, content);
+        return QuerySessionLeaseConsumer.INSTANCE.writeLease(category, key, content);
     }
 
     @Override

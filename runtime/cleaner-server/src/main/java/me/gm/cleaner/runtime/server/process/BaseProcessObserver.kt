@@ -37,6 +37,14 @@ abstract class BaseProcessObserver : BaseObserver() {
                 isMounterActiveForUid(procInfo.uid) && procInfo.pkgList.any { packageNames.contains(it) }
         }
 
+    fun reconcileRecording(packages: Set<String>) {
+        val affected = SystemService.getRunningAppProcesses().filter { info ->
+            !info.uid.isIsolatedUid() && isMounterActiveForUid(info.uid) &&
+                info.pkgList.any { it in packages }
+        }
+        mounter.forProcList(affected, false, true)
+    }
+
     fun remountForPackages(packageNames: Array<String>) {
         mounter.forProcList(getRunningAppProcesses(packageNames), false, true)
     }

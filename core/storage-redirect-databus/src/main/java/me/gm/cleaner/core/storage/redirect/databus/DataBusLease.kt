@@ -61,21 +61,23 @@ internal object DataBusLease {
         }
     }
 
-    fun readLeaseFiles(category: String): List<DataBusProtocol.EventFile> {
+    fun readLeaseFiles(category: String, requireComplete: Boolean = false): List<DataBusProtocol.EventFile> {
         if (!DataBus.isValidLeaseCategory(category)) return emptyList()
         val leaseDir = File("${DataBus.BUS_ROOT}/${DataBus.DIR_LEASES}/$category")
         if (!leaseDir.exists()) return emptyList()
 
         return try {
-            leaseDir.listFiles()
-                ?.filter { DataBus.isRegularFileNoFollow(it) && it.name.endsWith(".json") }
-                ?.sortedBy { it.name }
-                ?.mapNotNull { file ->
-                    DataBus.readRegularText(file, "leases/$category/${file.name}")?.let {
-                        DataBusProtocol.EventFile(file.name, it)
-                    }
-                }
-                ?: emptyList()
+            val files = leaseDir.listFiles() ?: return emptyList()
+            val result = mutableListOf<DataBusProtocol.EventFile>()
+            for (file in files.sortedBy { it.name }) {
+                if (!file.name.endsWith(".json")) continue
+                val text = if (DataBus.isRegularFileNoFollow(file)) {
+                    DataBus.readRegularText(file, "leases/$category/${file.name}")
+                } else null
+                if (text != null) result += DataBusProtocol.EventFile(file.name, text)
+                else if (requireComplete) return emptyList()
+            }
+            result
         } catch (e: Exception) {
             Log.e(TAG, "Failed to read leases from $category", e)
             emptyList()

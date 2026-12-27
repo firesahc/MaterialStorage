@@ -115,14 +115,14 @@ object NativeHookStatus {
     @Volatile
     private var lastMountPointsAttemptGeneration = 0L
 
-    /** inline hook 生命周期状态（状态已内联至 NativeHookStatus 字段） */
-
+    private data class AppliedRedirect(
+        val revision: String = "",
+        val epoch: String = "",
+        val generation: Long = 0L,
+        val behaviorRevision: String = "",
+    )
     @Volatile
-    private var redirectAppliedRevision = ""
-    @Volatile
-    private var redirectAppliedPublisherEpoch = ""
-    @Volatile
-    private var redirectAppliedGeneration = 0L
+    private var appliedRedirect = AppliedRedirect()
     @Volatile
     private var redirectHasAppliedSnapshot = false
     @Volatile
@@ -536,22 +536,18 @@ object NativeHookStatus {
     }
 
     /** Java Hook 已接受重定向正文；这不是行为层面的 EFFECTIVE 证明。 */
-    fun markRedirectPolicyApplied(revision: String, generation: Long, hasRules: Boolean) {
-        markRedirectPolicyApplied(revision, generation, hasRules, "")
-    }
-
+    @JvmOverloads
     fun markRedirectPolicyApplied(
         revision: String,
         generation: Long,
         hasRules: Boolean,
-        publisherEpoch: String,
+        publisherEpoch: String = "",
+        behaviorRevision: String = "",
     ) {
         val observedAt = System.currentTimeMillis()
         redirectConfiguredRevision = revision
         redirectPublishedRevision = revision
-        redirectAppliedRevision = revision
-        redirectAppliedPublisherEpoch = publisherEpoch
-        redirectAppliedGeneration = generation
+        appliedRedirect = AppliedRedirect(revision, publisherEpoch, generation, behaviorRevision)
         redirectHasAppliedSnapshot = true
         redirectLastError = ""
         redirectObservedAt = observedAt
@@ -570,8 +566,9 @@ object NativeHookStatus {
         generation: Long,
         revision: String,
     ): Boolean {
-        if (!redirectHasAppliedSnapshot || redirectAppliedPublisherEpoch != publisherEpoch ||
-            redirectAppliedGeneration != generation || redirectAppliedRevision != revision
+        val applied = appliedRedirect
+        if (!redirectHasAppliedSnapshot || applied.epoch != publisherEpoch ||
+            applied.generation != generation || applied.revision != revision
         ) {
             return false
         }
@@ -889,9 +886,12 @@ object NativeHookStatus {
                 put("redirectFreshnessState", redirectFreshnessState)
                 put("redirectConfiguredRevision", redirectConfiguredRevision)
                 put("redirectPublishedRevision", redirectPublishedRevision)
-                put("redirectAppliedRevision", redirectAppliedRevision)
-                put("redirectAppliedPublisherEpoch", redirectAppliedPublisherEpoch)
-                put("redirectAppliedGeneration", redirectAppliedGeneration)
+                val applied = appliedRedirect
+                put("redirectAppliedRevision", applied.revision)
+                put("redirectAppliedPublisherEpoch", applied.epoch)
+                put("redirectAppliedGeneration", applied.generation)
+                put("splitBehaviorSupported", true)
+                put("behaviorAppliedRevision", applied.behaviorRevision)
                 put("redirectExecutor", REDIRECT_EXECUTOR)
                 put("redirectLastError", redirectLastError)
                 put("redirectObservedAt", redirectObservedAt)

@@ -6,7 +6,7 @@ import android.util.Log
 import androidx.room.Room
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
-import api.SystemService
+import me.gm.cleaner.core.config.ServicePreferences
 import me.gm.cleaner.core.common.RuntimeFileUtils
 import me.gm.cleaner.runtime.server.VfsRuntimePolicy
 import me.gm.cleaner.runtime.server.record.FileSystemRecord.Companion.create
@@ -107,36 +107,48 @@ class FileSystemObserver(private val server: CleanerServer) : BaseObserver() {
         timeMillis: Long, packageName: String, path: String, flags: Int,
         isAppSpecificStorage: Boolean
     ) {
-        if (VfsRuntimePolicy.currentPolicy().behavior.upsertRecords) {
-            dao.upsert(create(timeMillis, packageName, path, flags, isAppSpecificStorage))
-        } else {
-            dao.insert(create(timeMillis, packageName, path, flags, isAppSpecificStorage))
+        // 与 refreshPolicy 的提交互斥，Binder 回调在锁外执行。
+        synchronized(VfsRuntimePolicy) {
+            val policy = VfsRuntimePolicy.currentPolicy().behavior
+            if (!policy.behaviorTrusted) throw BehaviorUnavailable()
+            if (!policy.shouldRecordShared(packageName)) return
+            val record = create(timeMillis, packageName, path, flags, isAppSpecificStorage)
+            if (policy.upsertRecords) dao.upsert(record) else dao.insert(record)
         }
         server.cleanerService.dispatchFileChange(
             timeMillis, packageName, path, flags, isAppSpecificStorage
         )
     }
 
+    internal class BehaviorUnavailable : IllegalStateException()
+
     fun onEvent(timeMillis: Long, packageName: String, path: String, flags: Int) {
-        if (!VfsRuntimePolicy.currentPolicy().behavior.recordSharedStorage) return
+        val policy = VfsRuntimePolicy.currentPolicy().behavior
+        if (!policy.behaviorTrusted) throw BehaviorUnavailable()
+        if (!policy.shouldRecordShared(packageName)) return
         val parent = RuntimeFileUtils.externalStorageDirParent
         dispatchSharedEvent(path, { RuntimeFileUtils.childOf(parent, it) }) { verified ->
             onVerifiedEvent(timeMillis, packageName, verified, flags)
         }
     }
 
-    fun queryAllRecords(isHideAppSpecificStorage: Boolean, queryText: String?): Cursor {
-        val isHideAppSpecificStorageArg = if (isHideAppSpecificStorage) {
-            intArrayOf(0)
-        } else {
-            intArrayOf(0, 1)
-        }
-        return if (queryText.isNullOrBlank()) {
-            dao.queryAll(isHideAppSpecificStorageArg, VfsRuntimePolicy.currentPolicy().behavior.deniedPackages.toList())
-        } else {
-            dao.queryText(isHideAppSpecificStorageArg, VfsRuntimePolicy.currentPolicy().behavior.deniedPackages.toList(), queryText)
-        }
+    private fun <T> filtered(
+        hideSpecific: Boolean, queryText: String?, revision: String?,
+        action: (Boolean, List<String>, String, String) -> T,
+    ): T {
+        val config = ServicePreferences.behaviorStore.read()
+        check(revision == null || config.displayRevision == revision) { "Display filter changed" }
+        val hidden = config.hiddenRecordPackages
+        val overflow = if (hidden.size > 900) hidden.joinToString("\n", "\n", "\n") else ""
+        val bound = if (overflow.isEmpty()) hidden.toList() else emptyList()
+        return action(hideSpecific, bound, overflow, queryText.orEmpty())
     }
+
+    fun queryAllRecords(hideSpecific: Boolean, queryText: String?, revision: String?): Cursor =
+        filtered(hideSpecific, queryText, revision, dao::queryVisible)
+
+    fun pruneFiltered(hideSpecific: Boolean, queryText: String?, revision: String): Int =
+        filtered(hideSpecific, queryText, revision, dao::deleteVisible)
 
     fun queryDistinctRecordsInclude(vararg packageNames: String): Cursor =
         dao.queryInclude(*packageNames)
@@ -154,12 +166,7 @@ class FileSystemObserver(private val server: CleanerServer) : BaseObserver() {
             PRUNE_DELETE_APP_SPECIFIC -> dao.deleteAppSpecificStorageRecords()
             PRUNE_UNINSTALLED -> {
                 val cutoff = System.currentTimeMillis()
-                pruneUninstalledRecords(
-                    recorded = dao.recordedPackages(),
-                    users = SystemService::activeUserIdsOrThrow,
-                    packages = SystemService::installedPackageNamesOrThrow,
-                    installed = { name, id -> SystemService.getPackageInfo(name, 0, id) != null },
-                ) { names ->
+                withUninstalledPackages(dao.recordedPackages()) { names ->
                     database.runInTransaction {
                         names.chunked(900).forEach { dao.deleteTimeBefore(cutoff, *it.toTypedArray()) }
                     }
@@ -167,14 +174,7 @@ class FileSystemObserver(private val server: CleanerServer) : BaseObserver() {
             }
 
             PRUNE_DISTINCT -> dao.distinct()
-            PRUNE_QUERIED -> {
-                val cursor = queryAllRecords(isHideAppSpecificStorage, queryText)
-                val ids = ArrayList<Int>(cursor.count)
-                while (cursor.moveToNext()) {
-                    ids += cursor.getInt(0)
-                }
-                dao.deleteAll(ids.toIntArray())
-            }
+            PRUNE_QUERIED -> throw IllegalStateException("A confirmed display revision is required")
         }
     }
 

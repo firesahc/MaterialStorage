@@ -9,6 +9,28 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class RuntimePolicyProjectorTest {
+    @Test fun behaviorRefreshKeepsExistingStorageAndGlobalFlags() {
+        val before = me.gm.cleaner.core.storage.redirect.domain.RedirectPolicySnapshot(
+            redirectRevision = "r", readOnlyRevision = "ro",
+            behavior = me.gm.cleaner.core.storage.redirect.domain.RuntimeBehaviorPolicy(
+                recordSharedStorage = true, recordExternalAppSpecificStorage = true,
+            ),
+        )
+        val config = me.gm.cleaner.core.config.BehaviorConfig(
+            recordingExcludedPackages = setOf("a"), suppressedPromptPackages = setOf("b"),
+        )
+        val next = RuntimePolicyProjector.projectBehavior(before, config)
+        org.junit.Assert.assertSame(before.storage, next.storage)
+        assertEquals("r", next.redirectRevision)
+        assertEquals("ro", next.readOnlyRevision)
+        assertEquals(false, next.behavior.shouldRecordShared("a"))
+        assertEquals(true, next.behavior.shouldRecordExternal("b"))
+        assertEquals(false, next.behavior.shouldShowPrompt("b"))
+        org.junit.Assert.assertSame(next, RuntimePolicyProjector.projectBehavior(
+            next, config.copy(hiddenRecordPackages = setOf("x")),
+        ))
+    }
+
 
     @Test
     fun `投影携带两个独立配置 revision`() {

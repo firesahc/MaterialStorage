@@ -58,6 +58,15 @@ object RuntimePolicyProjector {
         val gen = generationCounter.incrementAndGet()
         val rules = LinkedHashMap<String, Map<Int, List<RedirectRule>>>()
         val preferencesReady = ServicePreferences.isInitialized()
+        val behavior = if (preferencesReady) {
+            try {
+                ServicePreferences.behaviorStore.read()
+            } catch (e: Exception) {
+                // 保留既有映射和只读能力，行为域无可信值时暂停消费。
+                Log.e(PUBLISHER_IDENTITY, "Behavior settings unavailable", e)
+                null
+            }
+        } else me.gm.cleaner.core.config.BehaviorConfig()
         val readOnlyRules = buildReadOnlyRules(configuredReadOnly.envelope)
 
         for (policy in configuredRedirect.envelope.redirectPolicies) {
@@ -95,7 +104,10 @@ object RuntimePolicyProjector {
                 readOnlyRules = readOnlyRules,
             ),
             behavior = RuntimeBehaviorPolicy(
-                deniedPackages = if (preferencesReady) ServicePreferences.denylist.toSet() else emptySet(),
+                recordingExcludedPackages = behavior?.recordingExcludedPackages.orEmpty(),
+                suppressedPromptPackages = behavior?.suppressedPromptPackages.orEmpty(),
+                behaviorRevision = behavior?.behaviorRevision.orEmpty(),
+                behaviorTrusted = behavior != null,
                 recordSharedStorage = if (preferencesReady) ServicePreferences.recordSharedStorage else false,
                 recordExternalAppSpecificStorage = if (preferencesReady) {
                     ServicePreferences.recordExternalAppSpecificStorage
@@ -110,6 +122,25 @@ object RuntimePolicyProjector {
                     false
                 },
                 upsertRecords = if (preferencesReady) ServicePreferences.upsert else true,
+            ),
+        )
+    }
+
+    /** 名单变更沿用已经投影的用户、映射、只读和全局开关，不重新枚举用户。 */
+    internal fun projectBehavior(
+        previous: RedirectPolicySnapshot,
+        config: me.gm.cleaner.core.config.BehaviorConfig,
+    ): RedirectPolicySnapshot {
+        val old = previous.behavior
+        if (old.behaviorTrusted && old.behaviorRevision == config.behaviorRevision) return previous
+        return previous.copy(
+            generation = generationCounter.incrementAndGet(),
+            createdAt = System.currentTimeMillis(),
+            behavior = old.copy(
+                behaviorRevision = config.behaviorRevision,
+                behaviorTrusted = true,
+                recordingExcludedPackages = config.recordingExcludedPackages,
+                suppressedPromptPackages = config.suppressedPromptPackages,
             ),
         )
     }

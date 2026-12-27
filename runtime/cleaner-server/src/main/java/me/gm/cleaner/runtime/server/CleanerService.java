@@ -5,7 +5,6 @@ import android.app.AppOpsManager;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
-import android.database.MatrixCursor;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
@@ -323,20 +322,48 @@ public class CleanerService extends ICleanerService.Stub {
     public BulkCursor<FileSystemEvent> queryAllRecords(final boolean isHideAppSpecificStorage,
                                                        @Nullable final String queryText) {
         enforceManager(BuildConfig.DEBUG ? "queryAllRecords" : 19);
+        return openRecords(isHideAppSpecificStorage, queryText, null);
+    }
+
+    @Override
+    public BulkCursor<FileSystemEvent> queryFilteredRecords(boolean hideSpecific, String queryText,
+                                                             String displayRevision) {
+        enforceManager(BuildConfig.DEBUG ? "queryFilteredRecords" : 34);
+        return openRecords(hideSpecific, queryText, java.util.Objects.requireNonNull(displayRevision));
+    }
+
+    @Override
+    public int pruneFilteredRecords(boolean hideSpecific, String queryText, String displayRevision) {
+        enforceManager(BuildConfig.DEBUG ? "pruneFilteredRecords" : 35);
         final var observer = ObserverManager.INSTANCE.getObserver(FileSystemObserver.class);
-        if (observer == null) {
-            return new BulkCursor<>(
-                    new MatrixCursor(new String[]{}),
-                    cursor -> new FileSystemEvent(
-                            cursor.getLong(1),
-                            cursor.getString(2),
-                            cursor.getString(3),
-                            cursor.getInt(4)
-                    )
-            );
-        }
+        if (observer == null) throw new IllegalStateException("Recording unavailable");
+        return observer.pruneFiltered(hideSpecific, queryText, java.util.Objects.requireNonNull(displayRevision));
+    }
+
+    @Override
+    public int applyBehaviorSettings(String revision) {
+        enforceManager(BuildConfig.DEBUG ? "applyBehaviorSettings" : 36);
+        return mStoragePolicyChangeCoordinator.applyBehaviorSettings(revision);
+    }
+
+    @Override
+    public boolean confirmUninstalledPackages(String[] names) {
+        enforceManager(BuildConfig.DEBUG ? "confirmUninstalledPackages" : 37);
+        return me.gm.cleaner.runtime.server.recording.UninstalledRecordPrunerKt.confirmUninstalled(names);
+    }
+
+    @Override
+    public void pruneUninstalledRecords() {
+        enforceManager(BuildConfig.DEBUG ? "pruneUninstalledRecords" : 38);
+        pruneRecords(me.gm.cleaner.model.FileSystemRecordContract.PRUNE_UNINSTALLED, null, false, null);
+    }
+
+    private BulkCursor<FileSystemEvent> openRecords(boolean isHideAppSpecificStorage,
+                                                   String queryText, String displayRevision) {
+        final var observer = ObserverManager.INSTANCE.getObserver(FileSystemObserver.class);
+        if (observer == null) throw new IllegalStateException("Recording unavailable");
         return new BulkCursor<>(
-                observer.queryAllRecords(isHideAppSpecificStorage, queryText),
+                observer.queryAllRecords(isHideAppSpecificStorage, queryText, displayRevision),
                 cursor -> new FileSystemEvent(
                         cursor.getLong(1),
                         cursor.getString(2),

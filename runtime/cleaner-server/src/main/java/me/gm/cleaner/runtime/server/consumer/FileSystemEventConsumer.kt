@@ -136,6 +136,10 @@ object FileSystemEventConsumer {
 
                 try {
                     observer.onEvent(timeMillis, packageName, path, flags)
+                } catch (_: FileSystemObserver.BehaviorUnavailable) {
+                    // 不是坏事件。不得推进游标或累加隔离次数。
+                    failed = true
+                    break
                 } catch (e: Exception) {
                     val infra = EventConsumePolicy.isInfrastructureFault(e)
                     infraStreak = if (infra) infraStreak + 1 else 0

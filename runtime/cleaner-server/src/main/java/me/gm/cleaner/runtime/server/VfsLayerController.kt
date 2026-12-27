@@ -75,6 +75,11 @@ class VfsLayerController {
         observer.mountedStorage.remove(mountUserId)
     }
 
+    fun reconcileRecording(packages: Set<String>) {
+        checkNotNull(ObserverManager.getObserver(BaseProcessObserver::class.java))
+            .reconcileRecording(packages)
+    }
+
     fun remount(packageNames: Array<String>) {
         ObserverManager.getObserver(BaseProcessObserver::class.java)
             ?.remountForPackages(packageNames)

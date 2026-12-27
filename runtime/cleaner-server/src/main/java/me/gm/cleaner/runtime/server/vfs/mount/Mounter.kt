@@ -15,6 +15,7 @@ import me.gm.cleaner.core.common.RuntimeFileUtils.toUserId
 import me.gm.cleaner.core.common.err.ErrorCodes
 import me.gm.cleaner.core.common.err.ErrorEvent
 import me.gm.cleaner.core.common.err.ErrorLogThrottle
+import me.gm.cleaner.core.storage.redirect.domain.RedirectPolicySnapshot
 import me.gm.cleaner.runtime.server.orchestrator.ServerErrorJournal
 import api.SystemService
 import me.gm.cleaner.runtime.server.VfsRuntimePolicy
@@ -123,6 +124,7 @@ class Mounter {
 
     private fun bindMountLocked(
         packageName: String, key: ProcessKey, awaitApp: Boolean = false, recovery: RecoveredStart? = null,
+        selectedPolicy: RedirectPolicySnapshot? = null,
     ): Boolean {
         if (!key.valid) return false
         val (pid, uid, start) = key
@@ -138,12 +140,12 @@ class Mounter {
             return false
         }
         val userId = uid.toUserId()
-        val policy = VfsRuntimePolicy.currentPolicy()
+        val policy = selectedPolicy ?: VfsRuntimePolicy.currentPolicy()
         val plan = VfsRuntimePolicy.getMountPlan(packageName, userId, policy)
-        val recordExternalAppSpecificStorage = policy.behavior.shouldRecordExternal(packageName)
-        val recordViaMount = !isFuseBpfEnabled && recordExternalAppSpecificStorage
-        if (recovery != null && (!recovery.userActive() ||
-                (plan?.isEmpty() != false && !recordViaMount))) return false
+        val recordViaMount = !isFuseBpfEnabled && policy.behavior.shouldRecordExternal(packageName)
+        if (recovery != null && !recovery.userActive()) return false
+        // 新启动无需空挂载。主动重挂载仍需空计划，以恢复旧 namespace。
+        if ((awaitApp || recovery != null) && plan?.isEmpty() != false && !recordViaMount) return false
         dropPreviousGenerationLocked(key)
         totalAttempts.incrementAndGet()
         // 代际标注：使 mount 与 FUSE apply（同代际快照）可在日志中直接配对。
@@ -505,18 +507,15 @@ class Mounter {
             val userId = procInfo.uid.toUserId()
             // bind_mount 会重建整个进程的 /storage namespace，不能对 pkgList 逐包调用，
             // 否则最后一个未配置包会清除前面已经应用的规则。
+            val policy = VfsRuntimePolicy.currentPolicy()
             val selection = ProcessMountSelectionPolicy.resolve(
                 packageNames = procInfo.pkgList,
                 redirectRuleSignature = { packageName ->
-                    VfsRuntimePolicy.getMountPlan(packageName, userId)?.let { plan ->
+                    VfsRuntimePolicy.getMountPlan(packageName, userId, policy)?.let { plan ->
                         plan.sources.zip(plan.targets)
                     }
                 },
-                shouldUnmountDataRestriction = { packageName ->
-                    !isFuseBpfEnabled &&
-                            VfsRuntimePolicy
-                                .shouldRecordExternalAppSpecificStorage(packageName)
-                },
+                shouldUnmountDataRestriction = { !isFuseBpfEnabled && policy.behavior.shouldRecordExternal(it) },
             )
             when (selection) {
                 ProcessMountSelectionPolicy.Selection.None -> Unit
@@ -528,10 +527,10 @@ class Mounter {
                     equivalentPackages.forEach { packageName ->
                         clearProcessPackageStateLocked(packageName, key)
                     }
-                    if (bindMountLocked(selection.packageName, key)) {
+                    if (bindMountLocked(selection.packageName, key, selectedPolicy = policy)) {
                         // 等价包与代表包共享同一 namespace，登记相同的 pid 与目录。
                         equivalentPackages.forEach { packageName ->
-                            val plan = VfsRuntimePolicy.getMountPlan(packageName, userId)
+                            val plan = VfsRuntimePolicy.getMountPlan(packageName, userId, policy)
                                 ?: return@forEach
                             pidRecords.put(packageName, key)
                             if (!mkdirRecords.containsKey(packageName)) {

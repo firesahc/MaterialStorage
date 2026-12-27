@@ -2,6 +2,7 @@ package me.gm.cleaner.runtime.mediaprovider.hook.media;
 
 import me.gm.cleaner.runtime.mediaprovider.hook.bridge.HookDataBusBridge;
 import me.gm.cleaner.runtime.mediaprovider.hook.policy.HookPolicyCache;
+import me.gm.cleaner.runtime.mediaprovider.hook.policy.QueryPolicy;
 import me.gm.cleaner.runtime.mediaprovider.hook.policy.NativeHookStatus;
 
 import android.util.Log;
@@ -38,8 +39,8 @@ public final class QuerySessionCache {
     private QuerySessionCache() {
     }
 
-    static void recordQueriedPaths(String packageName, int uid, List<String> paths) {
-        if (paths == null || paths.isEmpty() || HookPolicyCache.INSTANCE.isDenied(packageName)) {
+    static void recordQueriedPaths(String packageName, int uid, List<String> paths, QueryPolicy policy) {
+        if (paths == null || paths.isEmpty()) {
             return;
         }
 
@@ -53,15 +54,19 @@ public final class QuerySessionCache {
             gcLocked(now);
 
             for (final var path : paths) {
+                // 与本包无关的刷新不打断查询，也不能把在途记录切换成激进提示。
+                final var current = policy.refreshed(packageName);
+                if (current == null || current.getRecord() != policy.getRecord()) break;
+                policy = current;
                 if (path == null || path.isEmpty()) {
                     continue;
                 }
-                final var mountedPath = HookPolicyCache.INSTANCE.getMountedPath(packageName, path);
+                final var mountedPath = policy.mountedPath(path);
                 if (mountedPath == null || mountedPath.equals(path)) {
                     continue;
                 }
 
-                if (HookPolicyCache.INSTANCE.getRecordExternalAppSpecificStorage()) {
+                if (policy.getRecord()) {
                     final var entry = new Entry(packageName, uid, path, mountedPath, expiresAt);
                     SESSIONS_BY_UID
                             .computeIfAbsent(uid, ignored -> new ArrayList<>())
@@ -71,7 +76,7 @@ public final class QuerySessionCache {
                     } else {
                         leaseWriteFailed = true;
                     }
-                } else if (HookPolicyCache.INSTANCE.getAggressivelyPromptForReadingMediaFiles()) {
+                } else if (policy.getAggressive()) {
                     missingPath = path;
                     break;
                 } else {
@@ -81,7 +86,11 @@ public final class QuerySessionCache {
         }
 
         if (missingPath != null) {
-            emitMediaNotFound(packageName, missingPath, true);
+            final var current = policy.refreshed(packageName);
+            if (current != null && current.getAggressive() &&
+                    policy.mountedPath(missingPath).equals(current.mountedPath(missingPath))) {
+                emitMediaNotFound(packageName, missingPath, true);
+            }
         }
         if (leaseWriteFailed) {
             Log.w(TAG, "one or more query session leases were not committed to DataBus");
@@ -107,6 +116,8 @@ public final class QuerySessionCache {
             if (entries == null || entries.isEmpty()) {
                 return false;
             }
+            final var policy = HookPolicyCache.INSTANCE.queryPolicy(packageName);
+            if (policy == null || !policy.getRecord()) return false;
             final var iterator = entries.iterator();
             while (iterator.hasNext()) {
                 final var entry = iterator.next();
@@ -114,8 +125,12 @@ public final class QuerySessionCache {
                         !entry.mountedPath.equals(mountedPath)) {
                     continue;
                 }
-                if (!shouldNotifyMediaNotFound(entry.packageName, entry.originalPath)) {
-                    return false;
+                if (!policy.retainsSession(entry.originalPath, entry.mountedPath)) {
+                    iterator.remove();
+                    continue;
+                }
+                if (!policy.getPrompt() || !shouldNotifyMediaNotFound(packageName, entry.originalPath)) {
+                    continue;
                 }
                 missingPath = entry.originalPath;
                 iterator.remove();
@@ -171,9 +186,6 @@ public final class QuerySessionCache {
     }
 
     private static boolean shouldNotifyMediaNotFound(String packageName, String originalPath) {
-        if (HookPolicyCache.INSTANCE.isDenied(packageName)) {
-            return false;
-        }
         return !(ANDROID_DATA_PATH.matcher(originalPath).matches() &&
                 !isKnownAppDirPaths(originalPath, packageName));
     }

@@ -88,4 +88,16 @@ interface ICleanerService {
 
     // Same user and full UID. Null means membership could not be confirmed.
     @nullable ParceledListSlice<PackageInfo> getPackagesForUid(int uid) = 33;
+
+    // Filtering and deletion must agree on the exact committed display settings.
+    BulkCursor<FileSystemEvent> queryFilteredRecords(boolean hideSpecific, String queryText, String displayRevision) = 34;
+
+    int pruneFilteredRecords(boolean hideSpecific, String queryText, String displayRevision) = 35;
+
+    int applyBehaviorSettings(String behaviorRevision) = 36;
+
+    boolean confirmUninstalledPackages(in String[] names) = 37;
+
+    // Never fall back to legacy transaction 18 on older servers.
+    void pruneUninstalledRecords() = 38;
 }

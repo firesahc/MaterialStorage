@@ -78,16 +78,9 @@ public class QueryHooker extends AbstractGuardedHook {
             return;
         }
 
-        // 策略门旁路：无重定向规则/被拒/记录开关全关时直接返回，避免 Bundle 拷贝、
-        // DatabaseUtils 反射与后续 DB 查询。会话门已废弃见 ADR-0011，勿复活：
-        // session 本身由本次 RECORD 创建，用它做门会导致首个 session 永不创建（冷启动死锁）。
-        // Query 保持 record-only 语义。
-        if (HookPolicyCache.INSTANCE.isDenied(callingPackage)
-                || (!HookPolicyCache.INSTANCE.getRecordExternalAppSpecificStorage()
-                && !HookPolicyCache.INSTANCE.getAggressivelyPromptForReadingMediaFiles())
-                || !HookPolicyCache.INSTANCE.hasRedirectRules(callingPackage)) {
-            return;
-        }
+        // 首次查询即能创建会话。整个查询沿用同一份规则、名单和偏好。
+        final var policy = HookPolicyCache.INSTANCE.queryPolicy(callingPackage);
+        if (policy == null) return;
         final var callingUid = getCallingUid(param.thisObject);
 
         final var queryArgs = param.args[2] == null ? Bundle.EMPTY : (Bundle) param.args[2];
@@ -199,7 +192,7 @@ public class QueryHooker extends AbstractGuardedHook {
         if (uid == -1) {
             return;
         }
-        QuerySessionCache.recordQueriedPaths(callingPackage, uid, data);
+        QuerySessionCache.recordQueriedPaths(callingPackage, uid, data, policy);
     }
 
     private static int getCallingUid(Object provider) {

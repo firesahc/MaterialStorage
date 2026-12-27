@@ -25,19 +25,44 @@ class ProcessMountSelectionPolicyTest {
     }
 
     @Test
-    fun `没有规则但目录限制处理不一致时显式冲突`() {
+    fun `没有重定向时仍保留其他包的记录需求`() {
         val selected = ProcessMountSelectionPolicy.resolve(
             packageNames = arrayOf("denied", "record.enabled"),
             redirectRuleSignature = { null },
             shouldUnmountDataRestriction = { it == "record.enabled" },
         )
 
-        assertEquals(
-            ProcessMountSelectionPolicy.Selection.Conflict(
-                linkedSetOf("denied", "record.enabled"),
-            ),
-            selected,
+        assertEquals(ProcessMountSelectionPolicy.Selection.Selected("record.enabled"), selected)
+    }
+
+    @Test
+    fun `相同重定向下记录排除不会触发冲突且不依赖包顺序`() {
+        val packages = arrayOf("excluded", "record.enabled", "excluded")
+        for (order in listOf(packages, packages.distinct().reversed().toTypedArray())) {
+            val selected = ProcessMountSelectionPolicy.resolve(
+                order, { listOf("source" to "target") }, { it == "record.enabled" },
+            )
+            assertEquals(ProcessMountSelectionPolicy.Selection.Selected("record.enabled"), selected)
+        }
+    }
+
+    @Test
+    fun `独立进程排除记录仍保留重定向代表`() {
+        val selected = ProcessMountSelectionPolicy.resolve(
+            arrayOf("excluded"), { listOf("source" to "target") }, { false },
         )
+        assertEquals(ProcessMountSelectionPolicy.Selection.Selected("excluded"), selected)
+    }
+
+    @Test
+    fun `重定向顺序不同即使有记录需求也必须冲突`() {
+        val rules = listOf("a" to "b", "b" to "c")
+        val selected = ProcessMountSelectionPolicy.resolve(
+            arrayOf("first", "second"),
+            { if (it == "first") rules else rules.reversed() },
+            { it == "second" },
+        )
+        assertEquals(ProcessMountSelectionPolicy.Selection.Conflict(setOf("first", "second")), selected)
     }
 
     @Test

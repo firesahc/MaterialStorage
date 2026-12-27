@@ -34,6 +34,7 @@ import me.gm.cleaner.core.storage.redirect.databus.DataBusProtocol
  */
 object HookPolicyCache {
     private const val TAG = "HookPolicyCache"
+    internal const val LEGACY_PACKAGE_LIST = "denylist"
 
     // ── 按域分组的 copy-on-write holder：每个域独立演进 generation/epoch ──
     // PlatformCapabilities 域已委托给 CapabilitiesCache
@@ -43,10 +44,10 @@ object HookPolicyCache {
     @Volatile
     private var lastReadOnlySignalTimestamp: Long = 0L
 
-    // ── Rule 域（含 denylist） ──
+    // 重定向规则、记录与提示行为按同一代发布。
     private data class RuleHolder(
         val data: Map<String, Map<Int, CompiledRules>> = emptyMap(),
-        val denylist: Set<String> = emptySet(),
+        val preferences: PreferencesHolder = PreferencesHolder(),
         val generation: Long = 0L,
         val publisherEpoch: String = "",
         val revision: String = "",
@@ -133,31 +134,7 @@ object HookPolicyCache {
         )
     }
 
-    // ── 偏好标记域（随 redirect_policy 快照演进，独立 holder 发布） ──
-    @Volatile
-    private var preferences: PreferencesHolder = PreferencesHolder()
-
-    var recordExternalAppSpecificStorage: Boolean
-        get() = preferences.recordExternalAppSpecificStorage
-        private set(value) {
-            preferences = preferences.copy(recordExternalAppSpecificStorage = value)
-        }
-
-    /**
-     * FUSE BPF 拦截范围开关：随 redirect_policy 快照透传，
-     * native 侧由挂载点全量刷新经 commitPolicy 第三参统一应用。
-     */
-    var fuseBpfBlockAll: Boolean
-        get() = preferences.fuseBpfBlockAll
-        private set(value) {
-            preferences = preferences.copy(fuseBpfBlockAll = value)
-        }
-
-    var aggressivelyPromptForReadingMediaFiles: Boolean
-        get() = preferences.aggressivelyPromptForReadingMediaFiles
-        private set(value) {
-            preferences = preferences.copy(aggressivelyPromptForReadingMediaFiles = value)
-        }
+    internal val preferences: PreferencesHolder get() = rule.preferences
 
     /**
      * 从 DataBus 加载最后一次快照初始化缓存。
@@ -593,14 +570,17 @@ object HookPolicyCache {
         return rules.resolveMountedPath(path)
     }
 
-    /** 检查指定包是否在 denylist 中。 */
-    fun isDenied(packageName: String): Boolean = rule.denylist.contains(packageName)
+    fun recordingGeneration(packageName: String?, uid: Int): Long? {
+        val current = rule
+        return current.generation.takeIf { current.preferences.recordEvent(packageName, uid) }
+    }
 
-    /**
-     * 调用方无 uid 时的策略存在性快判，供 Query 等热路径在重型分析前旁路。
-     * 只查本地不可变缓存，不做 IO/Binder/JSON。
-     */
-    fun hasRedirectRules(packageName: String): Boolean = rule.data.containsKey(packageName)
+    fun queryPolicy(packageName: String?): QueryPolicy? {
+        if (packageName.isNullOrBlank()) return null
+        val current = rule
+        val rules = current.data[packageName] ?: return null
+        return current.preferences.queryPolicy(packageName, rules)
+    }
 
     // ═══════════════════════════════════════════════════════════
     // JSON 解析
@@ -622,6 +602,7 @@ object HookPolicyCache {
 
     fun getNativeMountPointsGeneration(): Long = mountPoints.generation
 
+    @Synchronized
     private fun parseRedirectPolicy(json: String) {
         val root = JSONObject(json)
         val generation = root.optLong("generation", 0L)
@@ -645,31 +626,17 @@ object HookPolicyCache {
         }
         val newCache = compileRedirectRules(root)
 
-        // 解析 denylist：缺席则沿用当前域快照，保持 copy-on-write 原子发布。
-        val denyArr = root.optJSONArray("denylist")
-        val newDenylist = if (denyArr != null) {
-            val denySet = mutableSetOf<String>()
-            for (i in 0 until denyArr.length()) {
-                denySet.add(denyArr.getString(i))
-            }
-            denySet.toSet()
-        } else {
-            current.denylist
-        }
-
+        val preferences = PolicyPreferencesParser.parse(root, current.preferences)
         rule = RuleHolder(
             data = newCache,
-            denylist = newDenylist,
+            preferences = preferences,
             generation = generation,
             publisherEpoch = publisherEpoch,
             revision = revision,
         )
         NativeHookStatus.markRedirectPolicyApplied(
-            revision, generation, newCache.isNotEmpty(), publisherEpoch,
+            revision, generation, newCache.isNotEmpty(), publisherEpoch, preferences.behavior.behaviorRevision,
         )
-
-        // 解析偏好标记；native 侧应用由挂载点全量刷新（commitPolicy）统一原子完成。
-        preferences = PolicyPreferencesParser.parse(json)
 
         Log.i(TAG, "loadRedirectPolicy: loaded redirect_policy, generation=$generation, " +
                 "packages=${rule.data.size}, users=${rule.data.values.sumOf { it.size }}")

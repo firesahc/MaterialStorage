@@ -17,6 +17,19 @@ object VfsRuntimePolicy {
     @Volatile
     private var policySnapshot: RedirectPolicySnapshot? = null
 
+    // 其他策略刷新也可能已投影新名单，保留尚未协调的变化至行为同步入口。
+    private val pendingRecordMounts = linkedSetOf<String>()
+
+    @Synchronized
+    fun takeRecordMountChanges(): Set<String> = pendingRecordMounts.toSet().also {
+        pendingRecordMounts.clear()
+    }
+
+    @Synchronized
+    fun retryRecordMounts(packages: Set<String>) {
+        pendingRecordMounts.addAll(packages)
+    }
+
     @Volatile
     private var platformCapabilities: PlatformCapabilities? = null
 
@@ -31,7 +44,36 @@ object VfsRuntimePolicy {
     @Synchronized
     @JvmOverloads
     fun refreshPolicy(userIds: List<Int> = SystemService.getUserIdsNoThrow()): RedirectPolicySnapshot {
-        val snapshot = RuntimePolicyProjector.project(userIds)
+        val projected = RuntimePolicyProjector.project(userIds)
+        val previous = policySnapshot?.behavior
+        val snapshot = if (!projected.behavior.behaviorTrusted &&
+            previous != null && previous.behaviorTrusted && previous.behaviorRevision.isNotEmpty()
+        ) projected.copy(behavior = previous) else projected
+        return install(snapshot)
+    }
+
+    @Synchronized
+    fun refreshBehavior(revision: String): RedirectPolicySnapshot? {
+        val previous = policySnapshot ?: return null
+        val config = try {
+            me.gm.cleaner.core.config.ServicePreferences.behaviorStore.read()
+        } catch (e: Exception) {
+            android.util.Log.e("VfsRuntimePolicy", "Cannot read behavior settings", e)
+            return null
+        }
+        if (revision != config.behaviorRevision) return null
+        return install(RuntimePolicyProjector.projectBehavior(previous, config))
+    }
+
+    private fun install(snapshot: RedirectPolicySnapshot): RedirectPolicySnapshot {
+        val previous = policySnapshot?.behavior
+        val next = snapshot.behavior
+        if (previous != null && (previous.recordExternalAppSpecificStorage || next.recordExternalAppSpecificStorage)) {
+            val old = previous.recordingExcludedPackages
+            val new = next.recordingExcludedPackages
+            pendingRecordMounts += old - new
+            pendingRecordMounts += new - old
+        }
         policySnapshot = snapshot
         return snapshot
     }

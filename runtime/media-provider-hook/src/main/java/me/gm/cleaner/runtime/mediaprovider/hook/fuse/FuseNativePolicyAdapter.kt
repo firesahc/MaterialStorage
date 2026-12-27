@@ -65,10 +65,11 @@ object FuseNativePolicyAdapter {
             }
             // 单次 JNI 调用下发三维度（挂载点集合 + 记录偏好 + BPF 拦截范围开关），
             // 消除分次调用间“新挂载点配旧偏好/旧开关”的不一致窗口。
+            val preferences = HookPolicyCache.preferences
             InlineHookConfig.commitPolicy(
                 points,
-                HookPolicyCache.recordExternalAppSpecificStorage,
-                HookPolicyCache.fuseBpfBlockAll,
+                preferences.recordExternalAppSpecificStorage,
+                preferences.fuseBpfBlockAll,
             )
             NativeHookStatus.markMountPointsApplySucceeded(
                 generation,

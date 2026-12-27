@@ -266,8 +266,12 @@ object SnapshotPublisher {
         }
         root.put("readOnlyRules", roObj)
 
-        // denylist
-        root.put("denylist", JSONArray(snapshot.behavior.deniedPackages.toList() as Collection<*>))
+        val behavior = snapshot.behavior
+        root.put("behaviorTrusted", behavior.behaviorTrusted)
+        root.put("behaviorRevision", behavior.behaviorRevision)
+        root.put("recordingExcludedPackages", JSONArray(behavior.recordingExcludedPackages.toList() as Collection<*>))
+        root.put("suppressedPromptPackages", JSONArray(behavior.suppressedPromptPackages.toList() as Collection<*>))
+
 
         // booleans
         root.put("recordSharedStorage", snapshot.behavior.recordSharedStorage)

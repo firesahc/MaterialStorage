@@ -37,14 +37,19 @@ data class FileSystemRecord(
     }
 }
 
+// 查询和删除共享谓词。小集合走 SQLite 的 IN 索引，大集合使用换行分隔的单个绑定值。
+private const val VISIBLE = " WHERE (:hideSpecific = 0 OR is_app_specific_storage = 0)" +
+    " AND package_name NOT IN (:hidden)" +
+    " AND (:overflow = '' OR instr(:overflow, char(10) || package_name || char(10)) = 0)" +
+    " AND (:text = '' OR instr(lower(path), lower(:text)) > 0)"
+
 @Dao
 interface FileSystemRecordDao {
-    @Query("SELECT * FROM FileSystemRecord WHERE is_app_specific_storage IN (:isHideAppSpecificStorageArg) AND package_name NOT IN (:denylist) ORDER BY time_millis DESC")
-    fun queryAll(isHideAppSpecificStorageArg: IntArray, denylist: List<String>): Cursor
+    @Query("SELECT * FROM FileSystemRecord" + VISIBLE + " ORDER BY time_millis DESC")
+    fun queryVisible(hideSpecific: Boolean, hidden: List<String>, overflow: String, text: String): Cursor
 
-    @Query("SELECT * FROM FileSystemRecord WHERE is_app_specific_storage IN (:isHideAppSpecificStorageArg) AND package_name NOT IN (:denylist) AND LOWER(path) LIKE LOWER('%' || (:queryText) || '%') ORDER BY time_millis DESC")
-    fun queryText(isHideAppSpecificStorageArg: IntArray, denylist: List<String>, queryText: String)
-            : Cursor
+    @Query("DELETE FROM FileSystemRecord" + VISIBLE)
+    fun deleteVisible(hideSpecific: Boolean, hidden: List<String>, overflow: String, text: String): Int
 
     @Query("SELECT DISTINCT package_name, path, flags FROM FileSystemRecord WHERE is_app_specific_storage IS 0 AND package_name IN (:packageNames) ORDER BY time_millis DESC")
     fun queryInclude(vararg packageNames: String): Cursor
@@ -84,8 +89,6 @@ interface FileSystemRecordDao {
     @Query("DELETE FROM FileSystemRecord WHERE time_millis < (:timeMillis) AND package_name IN (:packageNames)")
     fun deleteTimeBefore(timeMillis: Long, vararg packageNames: String)
 
-    @Query("DELETE FROM FileSystemRecord WHERE id IN (:ids)")
-    fun deleteAll(ids: IntArray)
 }
 
 @Database(entities = [FileSystemRecord::class], version = 3, exportSchema = false)

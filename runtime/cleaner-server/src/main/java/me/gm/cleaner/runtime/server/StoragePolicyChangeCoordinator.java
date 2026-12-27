@@ -8,6 +8,7 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 import me.gm.cleaner.core.config.ServicePreferences;
+import me.gm.cleaner.model.FileSystemRecordContract;
 import me.gm.cleaner.runtime.server.hookbridge.MediaProviderHookGateway;
 import me.gm.cleaner.runtime.server.VfsRuntimePolicy;
 
@@ -25,6 +26,34 @@ public class StoragePolicyChangeCoordinator {
 
     public StoragePolicyChangeCoordinator(final CleanerServer server) {
         mServer = server;
+    }
+
+    public synchronized int applyBehaviorSettings(String revision) {
+        final var runtime = VfsRuntimePolicy.INSTANCE;
+        final var snapshot = runtime.refreshBehavior(revision);
+        if (snapshot == null) {
+            return FileSystemRecordContract.SYNC_PENDING;
+        }
+        final var affected = runtime.takeRecordMountChanges();
+        try {
+            if (!affected.isEmpty() && !runtime.isFuseBpfEnabled()) {
+                mServer.vfsLayerController.reconcileRecording(affected);
+            }
+        } catch (Exception failure) {
+            runtime.retryRecordMounts(affected);
+            Log.w(TAG, "Record mount reconciliation failed", failure);
+            return FileSystemRecordContract.SYNC_PENDING;
+        }
+        if (!SnapshotPublisher.INSTANCE.publishRedirectPolicy(snapshot)) {
+            return FileSystemRecordContract.SYNC_PENDING;
+        }
+        MediaProviderHookGateway.refreshPolicyFromDataBus();
+        if (!MediaProviderHookGateway.INSTANCE.behaviorConfirmed(
+                revision, snapshot.getPublisherEpoch(), snapshot.getGeneration())) {
+            return FileSystemRecordContract.SERVER_APPLIED;
+        }
+        return runtime.isFuseBpfEnabled() && !snapshot.getBehavior().getRecordingExcludedPackages().isEmpty()
+                ? FileSystemRecordContract.PLATFORM_LIMITED : FileSystemRecordContract.HOOK_CONFIRMED;
     }
 
     public void onPreferencesChanged() {

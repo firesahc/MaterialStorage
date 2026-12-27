@@ -41,6 +41,9 @@ object ServicePreferences {
     lateinit var preferences: SharedPreferences
         private set
 
+    lateinit var behaviorStore: BehaviorStore
+        private set
+
     private lateinit var denylistFile: File
     private var denylistCache: List<String>? = null
 
@@ -48,6 +51,7 @@ object ServicePreferences {
     // @Server
     fun init(context: Context) {
         preferences = PreferenceManager.getDefaultSharedPreferences(context)
+        behaviorStore = BehaviorStore(context.filesDir)
         denylistFile = context.filesDir.resolve(DENY_LIST_KEY)
         denylistCache = null
         ConfiguredPolicyStoreProvider.initialize(context.filesDir)

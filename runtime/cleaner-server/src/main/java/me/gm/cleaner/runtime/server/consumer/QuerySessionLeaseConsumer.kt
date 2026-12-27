@@ -1,74 +1,163 @@
 package me.gm.cleaner.runtime.server.consumer
 
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
-import me.gm.cleaner.core.common.RuntimeFileUtils
-import me.gm.cleaner.core.storage.redirect.databus.DataBus
-import me.gm.cleaner.runtime.server.process.BaseProcessObserver
-import me.gm.cleaner.runtime.server.lifecycle.ObserverManager
-import org.json.JSONObject
+import api.SystemService
 import java.io.File
+import me.gm.cleaner.core.common.RuntimeFileUtils
+import me.gm.cleaner.core.common.RuntimeFileUtils.toUserId
+import me.gm.cleaner.core.storage.redirect.databus.DataBus
 import me.gm.cleaner.core.storage.redirect.databus.DataBusProtocol
+import me.gm.cleaner.core.storage.redirect.domain.OrderedRedirectInterpreter.isCanonicalAbsolutePath
+import me.gm.cleaner.core.storage.redirect.domain.RedirectPolicyDeriver
+import me.gm.cleaner.core.storage.redirect.domain.RuntimeBehaviorPolicy
+import me.gm.cleaner.runtime.server.VfsRuntimePolicy
+import me.gm.cleaner.runtime.server.lifecycle.ObserverManager
+import me.gm.cleaner.runtime.server.process.BaseProcessObserver
+import org.json.JSONObject
 
-/**
- * Query session lease 消费器。
- *
- * MediaProvider Hook 进程只发布短期 lease，root server 在这里维护对应临时目录。
- * 这样 FUSE Java 热路径不依赖 Binder，同时保留 root 创建/清理目录的能力。
- */
+internal data class QueryLease(
+    val pkg: String,
+    val uid: Int,
+    val original: String,
+    val path: String,
+    val expires: Long,
+) {
+    fun allowed(behavior: RuntimeBehaviorPolicy, owners: List<String>): Boolean =
+        pkg in owners && behavior.shouldRecordExternal(pkg)
+
+    fun retired(behavior: RuntimeBehaviorPolicy, now: Long, mountedPath: String): Boolean =
+        behavior.behaviorTrusted &&
+                (expires <= now || !behavior.shouldRecordExternal(pkg) || mountedPath != path)
+
+    companion object {
+        fun parse(content: String): QueryLease {
+            val json = JSONObject(content)
+            val lease = QueryLease(
+                json.getString("packageName"), json.getInt("uid"), json.getString("originalPath"),
+                json.getString("mountedPath"), json.getLong("expiresAt"),
+            )
+            require(lease.uid >= 0 && lease.pkg.isNotBlank())
+            require(isCanonicalAbsolutePath(lease.path) && isCanonicalAbsolutePath(lease.original))
+            require(lease.path != lease.original && lease.path != "/")
+            return lease
+        }
+    }
+}
+
+internal fun mayReleaseLeaseDirectory(path: String, active: Set<String>, mounts: Set<String>?): Boolean =
+    mounts != null && path !in mounts && path !in active
+
+/** 仅回收本进程确定新建且身份未变的空叶目录。重启、挂载状态未知时不猜测所有权。 */
 object QuerySessionLeaseConsumer {
     private const val TAG = "QuerySessionLeaseConsumer"
+    private const val CATEGORY = DataBusProtocol.LEASE_QUERY_SESSIONS
+    private val leaseLock = Any()
+    private var writes = 0L
+    private data class DirectoryId(val dev: Long, val inode: Long, val changed: Long)
+    private val created = mutableMapOf<String, DirectoryId>()
 
+    fun writeLease(category: String, key: String, content: String): Boolean {
+        if (category != CATEGORY) return DataBus.writeLease(category, key, content)
+        val lease = try {
+            QueryLease.parse(content)
+        } catch (_: Exception) {
+            return false
+        }
+        val policy = VfsRuntimePolicy.currentPolicy()
+        val mapped = RedirectPolicyDeriver.getMountedPath(
+            policy, lease.pkg, lease.uid.toUserId(), lease.original,
+        )
+        if (!policy.behavior.behaviorTrusted || lease.retired(policy.behavior, System.currentTimeMillis(), mapped)) {
+            return false
+        }
+        return synchronized(leaseLock) {
+            if (policy !== VfsRuntimePolicy.currentPolicy()) return false
+            DataBus.writeLease(category, key, content).also { if (it) writes++ }
+        }
+    }
+
+    @Synchronized
     fun pollAndApply(): Int {
-        val leases = DataBus.readLeaseFiles(DataBusProtocol.LEASE_QUERY_SESSIONS)
-        if (leases.isEmpty()) return 0
-
-        val now = System.currentTimeMillis()
+        val policy = VfsRuntimePolicy.currentPolicy()
+        if (!policy.behavior.behaviorTrusted) return 0
+        val before = synchronized(leaseLock) { writes }
+        val files = DataBus.readCompleteLeases(CATEGORY)
+        if (files.isEmpty()) return 0
+        val active = mutableSetOf<String>()
+        val remove = mutableListOf<String>()
+        val retired = mutableSetOf<String>()
+        val owners = mutableMapOf<Int, List<String>>()
         var applied = 0
-        var expired = 0
-        for (lease in leases) {
+        var complete = true
+        for (file in files) {
+            val lease = try {
+                QueryLease.parse(file.content)
+            } catch (_: Exception) {
+                complete = false
+                remove.add(file.name)
+                continue
+            }
+            val mapped = RedirectPolicyDeriver.getMountedPath(
+                policy, lease.pkg, lease.uid.toUserId(), lease.original,
+            )
+            if (lease.retired(policy.behavior, System.currentTimeMillis(), mapped)) {
+                remove.add(file.name)
+                retired.add(lease.path)
+                continue
+            }
+            // 对身份暂不可核实的租约保留占用，不为它创建目录。
+            active.add(lease.path)
+            val packages = owners.getOrPut(lease.uid) { SystemService.getPackagesForUidNoThrow(lease.uid) }
+            if (!lease.allowed(policy.behavior, packages)) continue
             try {
-                val root = JSONObject(lease.content)
-                val mountedPath = root.optString("mountedPath", "")
-                val expiresAt = root.optLong("expiresAt", 0L)
-                if (mountedPath.isBlank()) {
-                    DataBus.deleteLeaseFile(DataBusProtocol.LEASE_QUERY_SESSIONS, lease.name)
-                    continue
-                }
-                if (expiresAt <= now) {
-                    rmdirSafe(mountedPath)
-                    DataBus.deleteLeaseFile(DataBusProtocol.LEASE_QUERY_SESSIONS, lease.name)
-                    expired++
-                    continue
-                }
-                if (File(mountedPath).mkdirs() || File(mountedPath).isDirectory) {
-                    applied++
-                } else {
-                    Log.w(TAG, "mkdirs failed for query session lease: $mountedPath")
+                synchronized(VfsRuntimePolicy) {
+                    if (policy === VfsRuntimePolicy.currentPolicy() &&
+                        lease.expires > System.currentTimeMillis() && ensureDirectory(lease.path)
+                    ) applied++
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to apply query session lease ${lease.name}", e)
-                DataBus.deleteLeaseFile(DataBusProtocol.LEASE_QUERY_SESSIONS, lease.name)
+                Log.w(TAG, "Cannot prepare lease directory: " + e.javaClass.simpleName)
             }
         }
-        if (applied > 0 || expired > 0) {
-            Log.d(TAG, "leases applied=$applied expired=$expired")
+        if (remove.isEmpty()) return applied
+        // 不在写锁内查询 PMS 或获取挂载锁。并发续租可能替换同名文件，延至下轮重判。
+        val mounts = if (complete && retired.isNotEmpty()) {
+            ObserverManager.getObserver(BaseProcessObserver::class.java)?.getMountedDirs()?.toSet()
+        } else null
+        // 若扫描期间策略被替换，交给下一轮按新策略重判，不能依据旧名单删除。
+        synchronized(VfsRuntimePolicy) {
+            if (policy !== VfsRuntimePolicy.currentPolicy()) return applied
+            synchronized(leaseLock) {
+                if (writes != before) return applied
+                for (path in retired) {
+                    if (path in active) continue
+                    val owned = created.remove(path) ?: continue
+                    if (mayReleaseLeaseDirectory(path, active, mounts) && owned == identity(path)) {
+                        RuntimeFileUtils.rm_dir(path)
+                    }
+                }
+                remove.forEach { DataBus.deleteLeaseFile(CATEGORY, it) }
+            }
         }
         return applied
     }
 
-    private fun rmdirSafe(dir: String) {
-        val observer = ObserverManager.getObserver(BaseProcessObserver::class.java)
-        val mountedDirs = observer?.getMountedDirs()?.toSet() ?: emptySet()
-        rmdirRecursively(dir, mountedDirs)
+    private fun ensureDirectory(path: String): Boolean {
+        val dir = File(path)
+        if (dir.canonicalPath != path) return false
+        if (dir.isDirectory) return true
+        dir.parentFile?.mkdirs()
+        if (dir.mkdir()) identity(path)?.let { created[path] = it }
+        return dir.isDirectory
     }
 
-    private fun rmdirRecursively(dir: String?, exceptions: Set<String>) {
-        if (dir == null || exceptions.contains(dir)) {
-            return
-        }
-        val parent = File(dir).parent
-        if (RuntimeFileUtils.rm_dir(dir) == 0) {
-            rmdirRecursively(parent, exceptions)
-        }
+    private fun identity(path: String): DirectoryId? = try {
+        val stat = Os.lstat(path)
+        if (OsConstants.S_ISDIR(stat.st_mode)) DirectoryId(stat.st_dev, stat.st_ino, stat.st_ctime)
+        else null
+    } catch (_: Exception) {
+        null
     }
 }

@@ -83,7 +83,7 @@ class RecoveredStartTest {
         assertTrue(RecoveredStart.needed(pkg, 999, policy, false))
         assertFalse(RecoveredStart.needed(pkg, 999, policy, true))
         assertFalse(RecoveredStart.needed(pkg, 999, RedirectPolicySnapshot(), false))
-        val denied = policy.copy(behavior = behavior.copy(deniedPackages = setOf(pkg)))
+        val denied = policy.copy(behavior = behavior.copy(recordingExcludedPackages = setOf(pkg)))
         assertFalse(RecoveredStart.needed(pkg, 999, denied, false))
     }
 

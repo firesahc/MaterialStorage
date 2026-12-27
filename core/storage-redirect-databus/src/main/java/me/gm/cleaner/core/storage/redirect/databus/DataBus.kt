@@ -550,6 +550,9 @@ object DataBus {
     fun readLeaseFiles(category: String): List<DataBusProtocol.EventFile> =
         DataBusLease.readLeaseFiles(category)
 
+    /** 目录回收需要全量占用信息，任一租约读取失败时本轮不执行任何动作。 */
+    fun readCompleteLeases(category: String) = DataBusLease.readLeaseFiles(category, requireComplete = true)
+
     // 事件序号分配与原子落盘见 DataBusEventWriter（实现，含序号水位观测）。
 
     fun deleteLeaseFile(category: String, name: String): Boolean =

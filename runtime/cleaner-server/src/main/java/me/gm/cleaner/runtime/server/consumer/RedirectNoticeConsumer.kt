@@ -1,7 +1,7 @@
 package me.gm.cleaner.runtime.server.consumer
 
 import android.util.Log
-import me.gm.cleaner.core.config.ServicePreferences
+import me.gm.cleaner.runtime.server.VfsRuntimePolicy
 import me.gm.cleaner.core.storage.redirect.databus.DataBus
 import me.gm.cleaner.core.storage.redirect.databus.DataBusProtocol
 import me.gm.cleaner.runtime.server.CleanerServer
@@ -137,10 +137,15 @@ object RedirectNoticeConsumer {
                     continue
                 }
 
+                val behavior = VfsRuntimePolicy.currentPolicy().behavior
+                if (!behavior.behaviorTrusted) {
+                    failed = true
+                    break
+                }
                 val outcome = try {
                     when {
                         expired -> NoticeOutcome.EXPIRED
-                        ServicePreferences.denylist.contains(packageName) -> NoticeOutcome.DENIED
+                        !behavior.shouldShowPrompt(packageName) -> NoticeOutcome.DENIED
                         reason == "MEDIA_NOT_FOUND" || reason == "MEDIA_NOT_FOUND_AGGRESSIVE" -> {
                             val path = originalPath.ifBlank { mountedPath }
                             if (path.isBlank()) NoticeOutcome.EMPTY_PATH
