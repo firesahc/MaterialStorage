@@ -1,0 +1,24 @@
+<resources>
+    <string name="delete_shared_process">以下应用共享进程，将同时删除它们的挂载规则。</string>
+    <string name="delete_shared_uid">以下应用共享 UID，将同时删除它们的只读规则。</string>
+    <string name="delete_rules_scope">涉及 %1$d 个应用\n%2$s\n\n将删除所有用户下这些应用的全部此类规则。实际文件会保留。此操作无法撤销。</string>
+    <string name="delete_rules_action">删除规则</string>
+    <string name="delete_scope_changed">规则或关联应用已变化，未删除规则。请重新核对后再试。</string>
+    <string name="delete_rules_unchanged">没有可删除的此类规则。</string>
+    <string name="delete_rules_done">规则已删除。</string>
+    <string name="delete_sync_unknown">规则已删除，无法确认服务是否已同步。请检查服务状态。</string>
+    <string name="delete_uninstalled_title">删除已卸载应用的设置？</string>
+    <string name="delete_uninstalled_scope">将删除以下应用的挂载规则、只读规则以及隐藏记录、停止记录和关闭提示的设置。文件和历史记录会保留。此操作无法撤销。\n\n%1$s</string>
+    <string name="delete_uninstalled_partial">挂载规则已删除，其他设置未能全部清理。请检查剩余规则和设置。</string>
+    <string name="prune_scope_summary">清理只会删除文件操作记录，不会删除实际文件。除按当前筛选条件清理外，其他操作也可能删除隐藏记录。</string>
+    <string name="prune_global_scope">将对全部历史记录执行此操作，包括隐藏记录，不受搜索和筛选条件限制。实际文件会保留。此操作无法撤销。</string>
+    <string name="prune_filtered_scope">路径搜索：%1$s\n应用专属目录：%2$s\n已隐藏记录的应用数：%3$d\n\n将删除所有符合条件的记录，包括尚未加载的记录。隐藏记录和实际文件会保留。此操作无法撤销。</string>
+    <string name="prune_no_search">全部路径</string>
+    <string name="prune_specific_hidden">排除</string>
+    <string name="prune_specific_included">包含</string>
+    <string name="prune_wait_filter">请等待筛选结果加载完成后再清理。</string>
+    <string name="prune_filter_changed">筛选条件已变化，未删除记录。请重新确认。</string>
+    <string name="prune_disconnected">服务连接不可用或已变化，未执行清理。请检查服务后重试。</string>
+    <string name="prune_result_unknown">无法确认清理结果，请刷新记录后检查。</string>
+    <string name="prune_completed">记录清理完成。</string>
+</resources>

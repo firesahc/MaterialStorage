@@ -9,26 +9,15 @@ import android.view.LayoutInflater
 import android.view.MenuItem
 import android.view.ViewGroup
 import android.widget.PopupMenu
-import android.widget.Toast
 import androidx.core.view.forEach
 import androidx.fragment.app.Fragment
-import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavDirections
 import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.BaseKtListAdapter
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import me.gm.cleaner.BuildConfig
 import me.gm.cleaner.R
-import me.gm.cleaner.client.CleanerClient
-import me.gm.cleaner.client.PackageAssociations
-import me.gm.cleaner.client.queryAssociations
-import me.gm.cleaner.core.config.ConfiguredPolicyStoreProvider
-import me.gm.cleaner.core.config.removeReadOnlyRules
-import me.gm.cleaner.core.config.removeRedirectRules
 import me.gm.cleaner.databinding.ApplistItemBinding
 import me.gm.cleaner.util.buildStyledTitle
 import me.gm.cleaner.util.colorPrimary
@@ -149,62 +138,14 @@ class AppListAdapter(
         }
     }
 
-    private suspend fun linkedApps(model: AppListModel): PackageAssociations? {
-        val names = queryAssociations(model.packageInfo)
-        if (names == null) withContext(Dispatchers.Main) {
-            fragment.context?.let {
-                Toast.makeText(it, R.string.storage_redirect_associations_unavailable, Toast.LENGTH_LONG).show()
-            }
-        }
-        return names
-    }
-
     private fun onContextItemSelected(item: MenuItem, model: AppListModel): Boolean {
-        Log.i("MC/Test", "onContextItemSelected: itemId=${item.itemId}, package=${model.packageInfo.packageName}")
-        return when (item.itemId) {
-            R.id.menu_delete_all_mount_rules -> {
-                Log.i("MC/Test", "Executing: delete all mount rules for ${model.packageInfo.packageName}")
-                fragment.lifecycleScope.launch(Dispatchers.IO) {
-                    val sharedProcessPackages = linkedApps(model)?.processPackages ?: return@launch
-                    val store = ConfiguredPolicyStoreProvider.instance
-                    val result = store
-                        .updateRedirect(store.snapshots.value.redirect.revision) { it.removeRedirectRules(sharedProcessPackages) }
-                    if (!result.success) {
-                        Log.e("MC/Policy", "remove redirect failed: ${result.error}")
-                        return@launch
-                    }
-                    if (!result.changed) {
-                        return@launch
-                    }
-                    CleanerClient.service?.notifySrChanged()
-                    if (model.mountState != AppListModel.STATE_UNMOUNTED) {
-                        CleanerClient.service?.remount(sharedProcessPackages.toTypedArray())
-                    }
-                }
-                true
-            }
-
-            R.id.menu_delete_all_read_only -> {
-                Log.i("MC/Test", "Executing: delete all read only for ${model.packageInfo.packageName}")
-                fragment.lifecycleScope.launch(Dispatchers.IO) {
-                    val sharedUserIdPackages = linkedApps(model)?.uidPackages ?: return@launch
-                    val store = ConfiguredPolicyStoreProvider.instance
-                    val result = store
-                        .updateReadOnly(store.snapshots.value.readOnly.revision) { it.removeReadOnlyRules(sharedUserIdPackages) }
-                    if (!result.success) {
-                        Log.e("MC/Policy", "remove read-only failed: ${result.error}")
-                        return@launch
-                    }
-                    if (!result.changed) {
-                        return@launch
-                    }
-                    CleanerClient.service?.notifyReadOnlyChanged()
-                }
-                true
-            }
-
-            else -> false
+        val mount = when (item.itemId) {
+            R.id.menu_delete_all_mount_rules -> true
+            R.id.menu_delete_all_read_only -> false
+            else -> return false
         }
+        fragment.confirmRuleDeletion(model, mount)
+        return true
     }
 
     class ViewHolder(val binding: ApplistItemBinding) : RecyclerView.ViewHolder(binding.root)

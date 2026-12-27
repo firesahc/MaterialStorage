@@ -1,0 +1,24 @@
+<resources>
+    <string name="delete_shared_process">以下應用程式共用行程，將一併刪除掛載規則。</string>
+    <string name="delete_shared_uid">以下應用程式共用 UID，將一併刪除唯讀規則。</string>
+    <string name="delete_rules_scope">涉及 %1$d 個應用程式\n%2$s\n\n將刪除所有使用者的這些應用程式的全部此類規則。實際檔案會保留。此操作無法復原。</string>
+    <string name="delete_rules_action">刪除規則</string>
+    <string name="delete_scope_changed">規則或關聯的應用程式已變更，未刪除規則。請重新確認後再試。</string>
+    <string name="delete_rules_unchanged">沒有可刪除的此類規則。</string>
+    <string name="delete_rules_done">規則已刪除。</string>
+    <string name="delete_sync_unknown">規則已刪除，無法確認服務是否已同步。請檢查服務狀態。</string>
+    <string name="delete_uninstalled_title">刪除已解除安裝應用程式的設定？</string>
+    <string name="delete_uninstalled_scope">將刪除以下應用程式的掛載規則、唯讀規則，以及隱藏記錄、停止記錄和關閉提示的設定。檔案與歷史記錄會保留。此操作無法復原。\n\n%1$s</string>
+    <string name="delete_uninstalled_partial">掛載規則已刪除，其他設定未能全部清理。請檢查剩餘規則和設定。</string>
+    <string name="prune_scope_summary">清理只會刪除檔案操作記錄，不會刪除實際檔案。除了依目前篩選條件清理，其他操作也可能刪除隱藏記錄。</string>
+    <string name="prune_global_scope">將對全部歷史記錄執行此操作，包括隱藏記錄，不受搜尋和篩選條件限制。實際檔案會保留。此操作無法復原。</string>
+    <string name="prune_filtered_scope">路徑搜尋：%1$s\n應用程式專屬目錄：%2$s\n已隱藏記錄的應用程式數：%3$d\n\n將刪除所有符合條件的記錄，包括尚未載入的記錄。隱藏記錄和實際檔案會保留。此操作無法復原。</string>
+    <string name="prune_no_search">全部路徑</string>
+    <string name="prune_specific_hidden">排除</string>
+    <string name="prune_specific_included">包含</string>
+    <string name="prune_wait_filter">請等候篩選結果載入完成後再清理。</string>
+    <string name="prune_filter_changed">篩選條件已變更，未刪除記錄。請重新確認。</string>
+    <string name="prune_disconnected">服務連線無法使用或已變更，未執行清理。請檢查服務後重試。</string>
+    <string name="prune_result_unknown">無法確認清理結果，請重新整理記錄後檢查。</string>
+    <string name="prune_completed">記錄清理完成。</string>
+</resources>

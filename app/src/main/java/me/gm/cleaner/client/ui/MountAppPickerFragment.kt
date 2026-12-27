@@ -26,7 +26,6 @@ import me.gm.cleaner.R
 import me.gm.cleaner.client.CleanerClient
 import me.gm.cleaner.client.BehaviorSettings
 import me.gm.cleaner.app.BaseFragment
-import me.gm.cleaner.app.ConfirmationDialog
 import me.gm.cleaner.core.config.ConfiguredPolicyStoreProvider
 import me.gm.cleaner.core.config.ServicePreferences
 import me.gm.cleaner.core.config.removeReadOnlyRules
@@ -48,7 +47,9 @@ class MountAppPickerFragment : BaseFragment() {
         setHasOptionsMenu(true)
     }
 
-    private fun removeUninstalledSettings(names: List<String>) {
+    private fun removeUninstalledSettings(
+        names: List<String>, redirectRevision: String, readOnlyRevision: String,
+    ) {
         viewLifecycleOwner.lifecycleScope.launch {
             val error = withContext(Dispatchers.IO) {
                 try {
@@ -62,14 +63,20 @@ class MountAppPickerFragment : BaseFragment() {
                     return@withContext R.string.uninstalled_check_failed
                 }
                 val store = ConfiguredPolicyStoreProvider.instance
-                val redirect = store.updateRedirect(store.snapshots.value.redirect.revision) {
+                val snapshot = store.snapshots.value
+                if (snapshot.redirect.revision != redirectRevision || snapshot.readOnly.revision != readOnlyRevision) {
+                    return@withContext R.string.delete_scope_changed
+                }
+                val redirect = store.updateRedirect(redirectRevision) {
                     it.removeRedirectRules(names)
                 }
                 if (!redirect.success) return@withContext R.string.storage_redirect_policy_write_failed
-                val readOnly = store.updateReadOnly(store.snapshots.value.readOnly.revision) {
+                val readOnly = store.updateReadOnly(readOnlyRevision) {
                     it.removeReadOnlyRules(names)
                 }
-                if (!readOnly.success) return@withContext R.string.storage_redirect_policy_write_failed
+                if (!readOnly.success) return@withContext if (redirect.changed) {
+                    R.string.delete_uninstalled_partial
+                } else R.string.storage_redirect_policy_write_failed
                 BehaviorSettings.removePackages(names.toSet())
                 null
             }
@@ -112,20 +119,16 @@ class MountAppPickerFragment : BaseFragment() {
             if (mutableUninstalledPackages.isNotEmpty()) {
                 val uninstalledPackages = mutableUninstalledPackages.toList()
                 (mutableUninstalledPackages as MutableList).clear()
-                ConfirmationDialog
-                    .newInstance(
-                        resources.getQuantityString(
-                            R.plurals.uninstalled_package, uninstalledPackages.size,
-                            uninstalledPackages.joinToString(getString(R.string.delimiter))
-                        )
+                val snapshot = ConfiguredPolicyStoreProvider.instance.snapshots.value
+                confirmDeletion(
+                    R.string.delete_uninstalled_title,
+                    getString(R.string.delete_uninstalled_scope, uninstalledPackages.joinToString("\n")),
+                    R.string.delete,
+                ) {
+                    removeUninstalledSettings(
+                        uninstalledPackages, snapshot.redirect.revision, snapshot.readOnly.revision,
                     )
-                    .apply {
-                        addOnPositiveButtonClickListener { dialog ->
-                            (dialog.parentFragment as? MountAppPickerFragment)
-                                ?.removeUninstalledSettings(uninstalledPackages)
-                        }
-                    }
-                    .show(childFragmentManager, null)
+                }
             }
         }
         // 根据最近一次提交的列表判断是否可继续展示，异步差分期间 itemCount 可能仍是旧值。

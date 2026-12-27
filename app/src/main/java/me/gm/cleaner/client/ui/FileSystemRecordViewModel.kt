@@ -335,24 +335,31 @@ class FileSystemRecordViewModel(application: Application) :
         }
     }
 
-    fun pruneVisible(confirmed: Filter, failed: () -> Unit) {
+    fun pruneVisible(confirmed: Filter, feedback: (Int) -> Unit) {
         viewModelScope.launch {
-            try {
-                check(confirmed === confirmedFilter())
-                setLoading()
+            if (confirmed !== confirmedFilter()) {
+                feedback(R.string.prune_filter_changed)
+                return@launch
+            }
+            setLoading()
+            val message = try {
                 withContext(Dispatchers.IO) {
-                    check(CleanerClient.connection === confirmed.connection)
+                    if (CleanerClient.connection !== confirmed.connection) {
+                        return@withContext R.string.prune_disconnected
+                    }
                     confirmed.connection.remote.pruneFilteredRecords(
                         confirmed.hideSpecific, confirmed.text, confirmed.revision,
                     )
+                    R.string.prune_completed
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                failed()
+                R.string.prune_result_unknown
             } finally {
                 reload()
             }
+            feedback(message)
         }
     }
 

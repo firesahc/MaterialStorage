@@ -1,0 +1,24 @@
+<resources>
+    <string name="delete_shared_process">These apps share a process. Their mount rules will be deleted together.</string>
+    <string name="delete_shared_uid">These apps share a UID. Their read-only rules will be deleted together.</string>
+    <string name="delete_rules_scope">Apps affected: %1$d\n%2$s\n\nThis deletes all rules of this type for all users. Files are kept. This cannot be undone.</string>
+    <string name="delete_rules_action">Delete rules</string>
+    <string name="delete_scope_changed">Rules or linked apps changed. No rules were deleted. Review the list and try again.</string>
+    <string name="delete_rules_unchanged">No matching rules to delete.</string>
+    <string name="delete_rules_done">Rules deleted.</string>
+    <string name="delete_sync_unknown">Rules deleted. Could not confirm the service update. Check the service status.</string>
+    <string name="delete_uninstalled_title">Delete settings for uninstalled apps?</string>
+    <string name="delete_uninstalled_scope">This removes mount rules, read-only rules, and recording, visibility and prompt settings for the apps below. Files and record history are kept. This cannot be undone.\n\n%1$s</string>
+    <string name="delete_uninstalled_partial">Mount rules deleted. Check the remaining rules and settings.</string>
+    <string name="prune_scope_summary">Only operation records are deleted. Files are kept. Only cleanup by current filters excludes hidden records.</string>
+    <string name="prune_global_scope">This applies to the entire record history, including hidden records, regardless of search or filters. Files are kept. This cannot be undone.</string>
+    <string name="prune_filtered_scope">Path search: %1$s\nApp-specific directories: %2$s\nApps with hidden records: %3$d\n\nAll matching records will be deleted, including pages not yet loaded. Hidden records and files are kept. This cannot be undone.</string>
+    <string name="prune_no_search">All paths</string>
+    <string name="prune_specific_hidden">Excluded</string>
+    <string name="prune_specific_included">Included</string>
+    <string name="prune_wait_filter">Wait for the filtered list to load before deleting records.</string>
+    <string name="prune_filter_changed">Filters changed. No records were deleted. Review the filters and confirm again.</string>
+    <string name="prune_disconnected">Service connection unavailable or changed. Cleanup did not start. Check the service and try again.</string>
+    <string name="prune_result_unknown">Could not confirm the cleanup result. Refresh the list to check.</string>
+    <string name="prune_completed">Record cleanup complete.</string>
+</resources>
