@@ -16,8 +16,10 @@ import androidx.core.app.NotificationManagerCompat
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import me.gm.cleaner.BuildConfig.APPLICATION_ID
 import me.gm.cleaner.R
 import me.gm.cleaner.client.ui.storageredirect.MountWizard
@@ -25,7 +27,7 @@ import me.gm.cleaner.dao.AppLabelCache
 import me.gm.cleaner.dao.RootPreferences
 import me.gm.cleaner.dao.ServiceMoreOptionsPreferences
 import me.gm.cleaner.core.config.ConfiguredPolicyStoreProvider
-import me.gm.cleaner.core.config.ServicePreferences
+import me.gm.cleaner.client.ui.ServiceSettingsActivity
 import me.gm.cleaner.net.OnlineAppCategory
 import me.gm.cleaner.net.UpdateChecker
 import me.gm.cleaner.net.NOTIFICATION_CHANNEL
@@ -37,9 +39,6 @@ import me.gm.cleaner.util.getParcelableExtraCompat
 class NotificationService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
-
-    private fun computeHashCode(packageName: String, action: String): Int =
-        31 * packageName.hashCode() + action.hashCode()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         intent ?: return super.onStartCommand(intent, flags, startId)
@@ -53,12 +52,8 @@ class NotificationService : Service() {
                 NOTIFICATION_CHANNEL_SRPROMPT -> {
                     val packageInfo =
                         intent.getParcelableExtraCompat<PackageInfo>(Intent.EXTRA_PACKAGE_NAME)!!
-                    NotificationManagerCompat.from(this).cancel(
-                        computeHashCode(packageInfo.packageName, name)
-                    )
-                    MainScope().launch(Dispatchers.IO) {
-                        val denyList = ServicePreferences.denylist + packageInfo.packageName
-                        ServicePreferences.denylist = denyList
+                    BehaviorSettings.set(BehaviorSettings.Kind.PROMPT, packageInfo.packageName, true) {
+                        cancelPrompt(this, packageInfo.packageName)
                     }
                 }
 
@@ -72,31 +67,26 @@ class NotificationService : Service() {
                     }
                 }
 
-                NOTIFICATION_CHANNEL_ADDED_UNDO, NOTIFICATION_CHANNEL_ADDED_HIDE -> {
+                NOTIFICATION_CHANNEL_ADDED_UNDO -> {
                     MainScope().launch(Dispatchers.IO) {
                         val info = intent.getParcelableExtraCompat<PackageInfo>(Intent.EXTRA_PACKAGE_NAME)
                         val current = info?.let { templateAssociations(it) }
-                        if (name == NOTIFICATION_CHANNEL_ADDED_UNDO) {
-                            val applied = AppliedTemplate(
-                                intent.getStringExtra(EXTRA_APPLIED_REVISION).orEmpty(),
-                                PackageAssociations(
-                                    intent.getStringArrayExtra(EXTRA_UID_PACKAGES)?.toList().orEmpty(),
-                                    intent.getStringArrayExtra(EXTRA_APPLIED_PACKAGES)?.toList().orEmpty(),
-                                ),
-                            )
-                            val result = applied.update(ConfiguredPolicyStoreProvider.instance, current)
-                            if (result?.success != true || !result.changed) {
-                                withContext(Dispatchers.Main) {
-                                    Toast.makeText(this@NotificationService, R.string.template_undo_failed,
-                                        Toast.LENGTH_LONG).show()
-                                }
-                                return@launch
+                        val applied = AppliedTemplate(
+                            intent.getStringExtra(EXTRA_APPLIED_REVISION).orEmpty(),
+                            PackageAssociations(
+                                intent.getStringArrayExtra(EXTRA_UID_PACKAGES)?.toList().orEmpty(),
+                                intent.getStringArrayExtra(EXTRA_APPLIED_PACKAGES)?.toList().orEmpty(),
+                            ),
+                        )
+                        val result = applied.update(ConfiguredPolicyStoreProvider.instance, current)
+                        if (result?.success != true || !result.changed) {
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(this@NotificationService, R.string.template_undo_failed,
+                                    Toast.LENGTH_LONG).show()
                             }
-                            notifyTemplateChanged()
-                        } else {
-                            if (current == null || info == null) return@launch
-                            ServicePreferences.denylist = ServicePreferences.denylist + info.packageName
+                            return@launch
                         }
+                        notifyTemplateChanged()
                         if (info != null) {
                             NotificationManagerCompat.from(this@NotificationService).cancel(templateId(info))
                         }
@@ -115,7 +105,12 @@ class NotificationService : Service() {
                 val prompt = intent.getStringExtra(Intent.EXTRA_TITLE)!!
                 val packageInfo =
                     intent.getParcelableExtraCompat<PackageInfo>(Intent.EXTRA_PACKAGE_NAME)!!
-                buildPromptNotification(context, prompt, packageInfo)
+                MainScope().launch {
+                    if (withTimeoutOrNull(5000) { BehaviorSettings.ready.first { it } } == null) return@launch
+                    if (packageInfo.packageName !in BehaviorSettings.state.value.suppressedPromptPackages) {
+                        buildPromptNotification(context, prompt, packageInfo)
+                    }
+                }
             }
 
             ACTION_LOGCAT_SHUTDOWN -> {
@@ -287,15 +282,16 @@ class NotificationService : Service() {
             context, computeHashCode(packageInfo.packageName, NOTIFICATION_CHANNEL_ADDED_UNDO),
             undoIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val hideIntent = Intent(context, NotificationService::class.java).apply {
-            action = NOTIFICATION_CHANNEL_ADDED_HIDE
+        val manageIntent = Intent(context, ServiceSettingsActivity::class.java).apply {
+            action = ACTION_MANAGE_TEMPLATE
             data = identity
-            putExtra(NAME, NOTIFICATION_CHANNEL_ADDED_HIDE)
-            putExtra(Intent.EXTRA_PACKAGE_NAME, packageInfo)
+            putExtra(Intent.EXTRA_PACKAGE_NAME, packageInfo.packageName)
+            putExtra(Intent.EXTRA_UID, packageInfo.applicationInfo.uid)
+            putExtra(EXTRA_INSTALLED_AT, packageInfo.firstInstallTime)
         }
-        val hidePendingIntent = PendingIntent.getService(
-            context, computeHashCode(packageInfo.packageName, NOTIFICATION_CHANNEL_ADDED_HIDE),
-            hideIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val manageRules = PendingIntent.getActivity(
+            context, templateId(packageInfo), manageIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat
             .Builder(context, NOTIFICATION_CHANNEL_ADDED)
@@ -309,7 +305,8 @@ class NotificationService : Service() {
             .setSmallIcon(R.drawable.ic_outline_autorenew_24)
             .setColor(context.getColor(R.color.color_primary))
             .addAction(0, context.getString(R.string.undo), undoPendingIntent)
-            .addAction(0, context.getString(R.string.menu_add_to_hide_list), hidePendingIntent)
+            .setContentIntent(manageRules)
+            .addAction(0, context.getString(R.string.manage_app_rules), manageRules)
             .build()
         NotificationManagerCompat.from(context).run {
             NotificationChannels.create(
@@ -325,6 +322,9 @@ class NotificationService : Service() {
     }
 
     companion object {
+        private fun computeHashCode(packageName: String, action: String): Int =
+            31 * packageName.hashCode() + action.hashCode()
+
         const val ACTION_REDIRECTED_TO_INTERNAL: String =
             "$APPLICATION_ID.intent.action.ACTION_REDIRECTED_TO_INTERNAL"
 
@@ -371,7 +371,14 @@ class NotificationService : Service() {
         private const val EXTRA_UID_PACKAGES = "uid_packages"
         private const val EXTRA_APPLIED_PACKAGES = "applied_packages"
         private const val NOTIFICATION_CHANNEL_ADDED_UNDO: String = "package_added_undo"
-        private const val NOTIFICATION_CHANNEL_ADDED_HIDE: String = "package_added_hide"
+        internal const val ACTION_MANAGE_TEMPLATE = "$APPLICATION_ID.intent.action.MANAGE_TEMPLATE"
+        internal const val EXTRA_INSTALLED_AT = "installed_at"
+
+        internal fun cancelPrompt(context: Context, packageName: String) {
+            NotificationManagerCompat.from(context).cancel(
+                computeHashCode(packageName, NOTIFICATION_CHANNEL_SRPROMPT)
+            )
+        }
 
         private const val NAME: String = "action"
 

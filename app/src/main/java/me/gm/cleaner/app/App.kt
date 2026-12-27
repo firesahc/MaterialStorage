@@ -33,6 +33,7 @@ class App : Application() {
         val dpsContext = createDeviceProtectedStorageContext()
         RootPreferences.init(dpsContext)
         ServicePreferences.init(dpsContext)
+        me.gm.cleaner.client.BehaviorSettings.initialize(this)
         ServiceMoreOptionsPreferences.init(dpsContext)
         ServiceBootStateStore.init(dpsContext)
         ClientErrorJournal.init(dpsContext)

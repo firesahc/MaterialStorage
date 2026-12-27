@@ -5,6 +5,7 @@ import android.view.LayoutInflater
 import android.view.MenuItem
 import android.view.ViewGroup
 import android.widget.ProgressBar
+import androidx.core.os.bundleOf
 import androidx.core.text.buildSpannedString
 import androidx.core.text.strikeThrough
 import androidx.core.view.forEach
@@ -15,6 +16,8 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.snackbar.Snackbar
 import me.gm.cleaner.R
+import me.gm.cleaner.client.BehaviorSettings
+import me.gm.cleaner.client.BehaviorSettings.Kind
 import me.gm.cleaner.client.getPathWithEvent
 import me.gm.cleaner.databinding.FilesystemRecordItemBinding
 import me.gm.cleaner.databinding.LoadingMoreItemBinding
@@ -74,16 +77,57 @@ class FileSystemRecordAdapter(private val fragment: FileSystemRecordFragment) :
         binding.root.setOnCreateContextMenuListener { menu, _, _ ->
             activity.menuInflater.inflate(R.menu.filesystem_record_items, menu)
             menu.setHeaderTitle(path.substringAfterLast(File.separator))
-            if (packageInfo == null) {
-                menu.removeItem(R.id.menu_settings)
-                menu.removeItem(R.id.menu_add_to_hide_list)
+            if (packageInfo == null) menu.removeItem(R.id.menu_settings)
+            val name = model.event.packageName
+            if (!BehaviorSettings.ready.value) {
+                menu.findItem(R.id.menu_hide_records).isEnabled = false
+                menu.findItem(R.id.menu_stop_recording).isEnabled = false
             }
+            val config = BehaviorSettings.state.value
+            val stop = name !in config.recordingExcludedPackages
+            if (!stop) menu.findItem(R.id.menu_stop_recording).setTitle(R.string.menu_resume_recording)
             menu.forEach {
                 it.setOnMenuItemClickListener { item ->
-                    onContextItemSelected(item, model)
+                    when (item.itemId) {
+                        R.id.menu_hide_records -> hideRecords(name)
+                        R.id.menu_stop_recording -> {
+                            if (stop) {
+                                StopRecordingDialog().apply {
+                                    arguments = bundleOf("packageName" to name)
+                                }.show(fragment.childFragmentManager, null)
+                            } else {
+                                BehaviorSettings.set(Kind.RECORDING, name, false) {
+                                    fragment.view?.let {
+                                        Snackbar.make(it, R.string.behavior_saved, Snackbar.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                            true
+                        }
+                        else -> onContextItemSelected(item, model)
+                    }
                 }
             }
         }
+    }
+
+    private fun hideRecords(name: String): Boolean {
+        if (name in BehaviorSettings.state.value.hiddenRecordPackages) {
+            Snackbar.make(fragment.requireView(), R.string.behavior_changed, Snackbar.LENGTH_LONG).show()
+            return true
+        }
+        BehaviorSettings.hideRecords(name) savedHide@{ newlyHidden ->
+            val view = fragment.view ?: return@savedHide
+            if (!newlyHidden) {
+                Snackbar.make(view, R.string.behavior_changed, Snackbar.LENGTH_LONG).show()
+                return@savedHide
+            }
+            val saved = BehaviorSettings.state.value
+            Snackbar.make(view, R.string.behavior_hidden_saved, Snackbar.LENGTH_LONG)
+                .setAction(R.string.undo) { BehaviorSettings.undoHide(name, saved) }
+                .show()
+        }
+        return true
     }
 
     private fun onContextItemSelected(item: MenuItem, model: FileSystemRecordModel): Boolean {
@@ -111,14 +155,6 @@ class FileSystemRecordAdapter(private val fragment: FileSystemRecordFragment) :
                     fragment.requireView(), fragment.getString(R.string.copied, path),
                     Snackbar.LENGTH_SHORT
                 ).show()
-            }
-
-            R.id.menu_add_to_hide_list -> {
-                if (model.packageInfo == null) {
-                    return false
-                } else {
-                    fragment.viewModel.checkedFilterApps += model.packageInfo.packageName
-                }
             }
 
             else -> return false

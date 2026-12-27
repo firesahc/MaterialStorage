@@ -1,0 +1,8 @@
+<resources>
+    <string name="behavior_query_failed">The filter changed or deletion could not be confirmed. Refresh and try again.</string>
+    <string name="behavior_write_failed">Unable to save record and prompt settings. Check the configuration and try again.</string>
+    <string name="behavior_pending">Saved. Waiting for the service to sync.</string>
+    <string name="behavior_synced">The service and media hook received the settings. Mount changes may still be pending.</string>
+    <string name="behavior_partial">The service applied the settings. The media hook has not confirmed them yet.</string>
+    <string name="behavior_limited">Record saving is controlled by the service. Some system monitoring may continue.</string>
+</resources>

@@ -8,15 +8,23 @@ import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Toast
 import androidx.appcompat.widget.SearchView
 import androidx.core.view.MenuCompat
 import androidx.core.view.isVisible
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.asLiveData
+import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView.Adapter.StateRestorationPolicy
 import com.google.android.material.appbar.AppBarLayout
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.gm.cleaner.R
+import me.gm.cleaner.client.CleanerClient
+import me.gm.cleaner.client.BehaviorSettings
 import me.gm.cleaner.app.BaseFragment
 import me.gm.cleaner.app.ConfirmationDialog
 import me.gm.cleaner.core.config.ConfiguredPolicyStoreProvider
@@ -38,6 +46,35 @@ class MountAppPickerFragment : BaseFragment() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setHasOptionsMenu(true)
+    }
+
+    private fun removeUninstalledSettings(names: List<String>) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val error = withContext(Dispatchers.IO) {
+                try {
+                    if (names.isEmpty() || !BehaviorSettings.ready.value ||
+                        CleanerClient.service?.confirmUninstalledPackages(names.toTypedArray()) != true
+                    ) return@withContext R.string.uninstalled_check_failed
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("MC/Policy", "Cannot confirm uninstalled packages", e)
+                    return@withContext R.string.uninstalled_check_failed
+                }
+                val store = ConfiguredPolicyStoreProvider.instance
+                val redirect = store.updateRedirect(store.snapshots.value.redirect.revision) {
+                    it.removeRedirectRules(names)
+                }
+                if (!redirect.success) return@withContext R.string.storage_redirect_policy_write_failed
+                val readOnly = store.updateReadOnly(store.snapshots.value.readOnly.revision) {
+                    it.removeReadOnlyRules(names)
+                }
+                if (!readOnly.success) return@withContext R.string.storage_redirect_policy_write_failed
+                BehaviorSettings.removePackages(names.toSet())
+                null
+            }
+            if (error != null) Toast.makeText(requireContext(), error, Toast.LENGTH_LONG).show()
+        }
     }
 
     override fun onCreateView(
@@ -83,22 +120,9 @@ class MountAppPickerFragment : BaseFragment() {
                         )
                     )
                     .apply {
-                        addOnPositiveButtonClickListener {
-                            val store = ConfiguredPolicyStoreProvider.instance
-                            val redirectResult = store
-                                .updateRedirect(store.snapshots.value.redirect.revision) { it.removeRedirectRules(uninstalledPackages) }
-                            if (!redirectResult.success) {
-                                Log.e("MC/Policy", "remove redirect failed: ${redirectResult.error}")
-                                return@addOnPositiveButtonClickListener
-                            }
-                            val readOnlyResult = ConfiguredPolicyStoreProvider.instance
-                                .updateReadOnly(ConfiguredPolicyStoreProvider.instance.snapshots.value.readOnly.revision) { it.removeReadOnlyRules(uninstalledPackages) }
-                            if (!readOnlyResult.success) {
-                                Log.e("MC/Policy", "remove read-only failed: ${readOnlyResult.error}")
-                                return@addOnPositiveButtonClickListener
-                            }
-                            val denyList = ServicePreferences.denylist - uninstalledPackages.toSet()
-                            ServicePreferences.denylist = denyList
+                        addOnPositiveButtonClickListener { dialog ->
+                            (dialog.parentFragment as? MountAppPickerFragment)
+                                ?.removeUninstalledSettings(uninstalledPackages)
                         }
                     }
                     .show(childFragmentManager, null)

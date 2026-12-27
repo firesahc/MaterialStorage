@@ -1,9 +1,12 @@
 package me.gm.cleaner.client.ui
 
 import android.app.Dialog
+import android.content.DialogInterface
 import android.content.pm.PackageInfo
 import android.os.Bundle
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatDialogFragment
+import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.asLiveData
@@ -25,13 +28,21 @@ class AppPickerDialog : AppCompatDialogFragment() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
             viewModel.init(pendingPreActions, pendingPostActions)
+        } else if (!viewModel.started && arguments?.containsKey("summary") == true) {
+            // 进程被回收后，旧的选择基准和回调已丢失，不能拿空名单提交。
+            Toast.makeText(requireContext(), R.string.behavior_not_ready, Toast.LENGTH_LONG).show()
+            dismiss()
         }
     }
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         val binding = AppPickerDialogBinding.inflate(layoutInflater)
+        arguments?.getInt("summary")?.takeIf { it != 0 }?.let {
+            binding.pickerSummary.setText(it)
+            binding.pickerSummary.isVisible = true
+        }
         val dialog = MaterialAlertDialogBuilder(requireContext())
-            .setTitle(R.string.menu_hide_pick_apps)
+            .setTitle(arguments?.getInt("title", R.string.menu_hide_pick_apps) ?: R.string.menu_hide_pick_apps)
             .setView(binding.root)
             .setPositiveButton(android.R.string.ok) { _, _ ->
                 viewModel.onPositiveButtonClickListeners.forEach { listener ->
@@ -40,6 +51,23 @@ class AppPickerDialog : AppCompatDialogFragment() {
             }
             .setNegativeButton(android.R.string.cancel, null)
             .create()
+        if (arguments?.containsKey("summary") == true) {
+            dialog.setOnShowListener {
+                val confirm = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
+                confirm.isEnabled = false
+                viewModel.initialized.asLiveData().observe(this) { ready ->
+                    confirm.isEnabled = ready && viewModel.onPositiveButtonClickListeners.isNotEmpty()
+                    if (ready) {
+                        binding.progress.hide()
+                        if (viewModel.allApps.isEmpty()) {
+                            binding.pickerSummary.append(
+                                "\n" + getString(R.string.filesystem_record_service_unavailable)
+                            )
+                        }
+                    }
+                }
+            }
+        }
         val adapter = AppPickerAdapter(viewModel)
         val list = binding.listContainer.recyclerView
         list.adapter = adapter

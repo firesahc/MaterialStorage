@@ -20,7 +20,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.RecyclerView.Adapter.StateRestorationPolicy
 import androidx.viewpager2.widget.ViewPager2
 import me.gm.cleaner.R
-import me.gm.cleaner.client.CleanerClient
+import me.gm.cleaner.client.BehaviorSettings.Kind
 import me.gm.cleaner.client.ui.FileSystemRecordViewModel.Companion.LOAD_SIZE
 import me.gm.cleaner.core.config.ServicePreferences
 import me.gm.cleaner.databinding.FilesystemRecordFragmentBinding
@@ -117,12 +117,14 @@ class FileSystemRecordFragment : BaseServiceSettingsFragment() {
                     binding.progress.hide()
                     if (record.list.size - fileSystemRecordAdapter.currentList.size > 5 * LOAD_SIZE) {
                         fileSystemRecordAdapter.setCurrentList(record.list) {
+                            viewModel.markDisplayed(record.filter)
                             adapters.removeAdapter(loadingMoreAdapter)
                             //noinspection notifyDataSetChanged
                             fileSystemRecordAdapter.notifyDataSetChanged()
                         }
                     } else {
                         fileSystemRecordAdapter.submitList(record.list) {
+                            viewModel.markDisplayed(record.filter)
                             adapters.removeAdapter(loadingMoreAdapter)
                         }
                     }
@@ -229,15 +231,9 @@ class FileSystemRecordFragment : BaseServiceSettingsFragment() {
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
-            R.id.menu_hide_pick_apps -> AppPickerDialog()
-                .apply {
-                    setAllAppsSupplier { CleanerClient.getInstalledPackagesOrNull(0) ?: emptyList() }
-                    setSelection(viewModel.checkedFilterApps)
-                    addOnPositiveButtonClickListener { checkedApps ->
-                        viewModel.checkedFilterApps = checkedApps.map { it.packageName }.toSet()
-                    }
-                }
-                .show(childFragmentManager, null)
+            R.id.menu_hidden_apps -> showBehaviorPicker(Kind.HIDDEN)
+            R.id.menu_recording_apps -> showBehaviorPicker(Kind.RECORDING)
+            R.id.menu_prompt_apps -> showBehaviorPicker(Kind.PROMPT)
 
             R.id.menu_hide_app_specific_storage -> {
                 val isHideAppSpecificStorage = !item.isChecked

@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import me.gm.cleaner.BuildConfig
+import me.gm.cleaner.client.BehaviorSettings
 import me.gm.cleaner.core.config.ConfiguredPolicyStoreProvider
 import me.gm.cleaner.core.config.ServicePreferences
 import me.gm.cleaner.core.config.getUninstalledReadOnlyPackages
@@ -119,9 +120,12 @@ abstract class AppListViewModelBase(application: Application) :
             AppListLoadPlan.uninstalledCandidates(result.isFullList, result.list.size) {
                 val installed = result.list.mapTo(HashSet()) { it.packageInfo.packageName }
                 val store = ConfiguredPolicyStoreProvider.instance
+                if (!BehaviorSettings.ready.value) return@uninstalledCandidates emptyList()
+                val behavior = BehaviorSettings.state.value
                 (store.getUninstalledSrPackages(installed) +
                         store.getUninstalledReadOnlyPackages(installed) +
-                        ServicePreferences.denylist.toSet() - installed).distinct()
+                        behavior.hiddenRecordPackages + behavior.recordingExcludedPackages +
+                        behavior.suppressedPromptPackages - installed).distinct()
             }
         }.getOrElse {
             Log.w("MC/AppList", "Skipped uninstall check: ${it.javaClass.simpleName}")

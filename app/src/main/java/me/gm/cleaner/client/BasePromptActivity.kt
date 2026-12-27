@@ -17,8 +17,10 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.common.collect.ListMultimap
 import com.google.common.collect.Multimaps
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import me.gm.cleaner.R
 import me.gm.cleaner.browser.filepicker.FilePickerDialog
 import me.gm.cleaner.client.ui.storageredirect.MimeUtils
@@ -27,7 +29,6 @@ import me.gm.cleaner.client.ui.storageredirect.RedirectReachabilityAnalyzer
 import me.gm.cleaner.dao.AppLabelCache
 import me.gm.cleaner.dao.RootPreferences
 import me.gm.cleaner.core.config.ConfiguredPolicyStoreProvider
-import me.gm.cleaner.core.config.ServicePreferences
 import me.gm.cleaner.core.config.getPackageSrZipped
 import me.gm.cleaner.core.config.replaceRedirectRules
 import me.gm.cleaner.databinding.PromptDialogBinding
@@ -55,7 +56,13 @@ abstract class BasePromptActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         if (intent.hasExtra(Intent.EXTRA_INTENT)) {
             /** from [ServerBridgeActivity] */
-            onReceive(intent.getParcelableExtraCompat(Intent.EXTRA_INTENT)!!)
+            lifecycleScope.launch {
+                if (withTimeoutOrNull(5000) { BehaviorSettings.ready.first { it } } == null) {
+                    finish()
+                    return@launch
+                }
+                onReceive(intent.getParcelableExtraCompat(Intent.EXTRA_INTENT)!!)
+            }
         }
     }
 
@@ -93,6 +100,10 @@ abstract class BasePromptActivity : AppCompatActivity() {
     fun onReceive(intent: Intent) {
         if (Process.myUid().toUserId() > 0) return
         packageInfo = intent.getParcelableExtraCompat(Intent.EXTRA_PACKAGE_NAME)!!
+        if (packageInfo.packageName in BehaviorSettings.state.value.suppressedPromptPackages) {
+            finish()
+            return
+        }
         var recommendMountRule = createRecommendMountRule(packageInfo, intent)
 
         val binding = PromptDialogBinding.inflate(layoutInflater)
@@ -134,7 +145,7 @@ abstract class BasePromptActivity : AppCompatActivity() {
             .setView(binding.root)
             .setPositiveButton(R.string.yes) { _, _ ->
                 val migrate = binding.migrate.isChecked
-                val hide = binding.hidelist.isChecked
+                if (binding.suppressPrompt.isChecked) suppressPrompts(packageName)
                 val target = packageInfo
                 val filesToMigrate = recommendMountRuleToFilesToMigrate.removeAll(recommendMountRuleToken)
                 lifecycleScope.launch {
@@ -185,7 +196,6 @@ abstract class BasePromptActivity : AppCompatActivity() {
                             }
                         }
 
-                        updateDenyList(hide, packageName)
                         if (writeResult.changed) {
                             CleanerClient.service?.notifySrChanged()
                             CleanerClient.service?.remount(names.processPackages.toTypedArray())
@@ -197,14 +207,9 @@ abstract class BasePromptActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(R.string.no) { _, _ ->
-                lifecycleScope.launch {
-                    recommendMountRuleToFilesToMigrate.removeAll(recommendMountRuleToken)
-                    val hide = binding.hidelist.isChecked
-                    withContext(Dispatchers.IO) {
-                        updateDenyList(hide, packageName)
-                    }
-                    finish()
-                }
+                recommendMountRuleToFilesToMigrate.removeAll(recommendMountRuleToken)
+                if (binding.suppressPrompt.isChecked) suppressPrompts(packageName)
+                finish()
             }
             .setCancelable(false)
             .create()
@@ -212,18 +217,14 @@ abstract class BasePromptActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun updateDenyList(isChecked: Boolean, packageName: String) {
-        val denyList = if (isChecked) {
-            ServicePreferences.denylist + packageName
-        } else {
-            ServicePreferences.denylist - packageName
-        }
-        ServicePreferences.denylist = denyList
+    private fun suppressPrompts(packageName: String) {
+        BehaviorSettings.set(BehaviorSettings.Kind.PROMPT, packageName, true)
     }
 
     override fun onResume() {
         super.onResume()
-        if (ServicePreferences.denylist.contains(packageInfo.packageName) ||
+        if (!::packageInfo.isInitialized || !::recommendMountRuleToken.isInitialized) return
+        if (packageInfo.packageName in BehaviorSettings.state.value.suppressedPromptPackages ||
             !recommendMountRuleToFilesToMigrate.containsKey(recommendMountRuleToken)
         ) {
             finish()

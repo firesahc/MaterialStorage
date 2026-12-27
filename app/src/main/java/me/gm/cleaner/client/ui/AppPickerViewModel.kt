@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import me.gm.cleaner.dao.AppLabelCache
 import me.gm.cleaner.util.collatorComparator
@@ -48,8 +49,11 @@ class AppPickerViewModel(application: Application) : AndroidViewModel(applicatio
         private set
 
     private val _appsFlow: MutableStateFlow<List<AppPickerModel>> = MutableStateFlow(emptyList())
+    val initialized = MutableStateFlow(false)
     val appsFlow: Flow<List<AppPickerModel>> =
-        combine(_appsFlow, _filterTextFlow, _checkedAppsFlow) { apps, filterText, checkedApps ->
+        combine(
+            _appsFlow, _filterTextFlow, _checkedAppsFlow, initialized.filter { it }
+        ) { apps, filterText, checkedApps, _ ->
             val installedPackages = allApps.map { it.packageName }
             val uninstalledCheckedApps = checkedApps
                 .filter { it.packageName !in installedPackages }
@@ -82,7 +86,11 @@ class AppPickerViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
+    var started = false
+        private set
+
     fun init(pendingPreActions: List<Runnable>, pendingPostActions: List<Runnable>) {
+        started = true
         viewModelScope.launch(Dispatchers.Default) {
             pendingPreActions.forEach { it.run() }
             _appsFlow.tryEmit(allApps.map { pi ->
@@ -93,6 +101,7 @@ class AppPickerViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             })
             pendingPostActions.forEach { it.run() }
+            initialized.value = true
         }
     }
 }

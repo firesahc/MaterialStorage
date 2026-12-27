@@ -22,8 +22,6 @@ import me.gm.cleaner.model.FileSystemRecordContract
 import me.gm.cleaner.model.FileSystemRecordContract.PRUNE_DELETE_ALL
 import me.gm.cleaner.model.FileSystemRecordContract.PRUNE_DELETE_APP_SPECIFIC
 import me.gm.cleaner.model.FileSystemRecordContract.PRUNE_DISTINCT
-import me.gm.cleaner.model.FileSystemRecordContract.PRUNE_QUERIED
-import me.gm.cleaner.model.FileSystemRecordContract.PRUNE_UNINSTALLED
 
 class PruneRecordsDialog : AppCompatDialogFragment() {
     private val parentViewModel: FileSystemRecordViewModel by viewModels({ requireParentFragment() })
@@ -66,7 +64,7 @@ class PruneRecordsDialog : AppCompatDialogFragment() {
         }
         // 2
         itemToAction += getString(R.string.filesystem_record_uninstalled_apps) to {
-            checkNotNull(CleanerClient.service).pruneRecords(PRUNE_UNINSTALLED.toLong(), null, false, null)
+            checkNotNull(CleanerClient.service).pruneUninstalledRecords()
         }
         // 3
         itemToAction += getString(R.string.filesystem_record_distinct) to {
@@ -74,18 +72,17 @@ class PruneRecordsDialog : AppCompatDialogFragment() {
         }
         // 4
         itemToAction += getString(R.string.filesystem_record_queried) to {
-            ConfirmationDialog
+            val model = parentViewModel
+            val filter = model.confirmedFilter()
+            if (filter == null) {
+                Toast.makeText(requireContext(), R.string.behavior_query_failed, Toast.LENGTH_LONG).show()
+            } else ConfirmationDialog
                 .newInstance(getString(R.string.filesystem_record_queried))
                 .apply {
-                    addOnPositiveButtonClickListener {
-                        it.lifecycleScope.launch(Dispatchers.IO) {
-                            parentViewModel.setLoading()
-                            CleanerClient.service?.pruneRecords(
-                                PRUNE_QUERIED.toLong(), null,
-                                parentViewModel.isHideAppSpecificStorage,
-                                if (parentViewModel.isSearching) parentViewModel.queryText else null
-                            )
-                            parentViewModel.reload()
+                    addOnPositiveButtonClickListener { dialog ->
+                        val context = dialog.requireContext().applicationContext
+                        model.pruneVisible(filter) {
+                            Toast.makeText(context, R.string.behavior_query_failed, Toast.LENGTH_LONG).show()
                         }
                     }
                 }

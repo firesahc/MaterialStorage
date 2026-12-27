@@ -19,7 +19,7 @@
         android:textAppearance="?textAppearanceBody2" />
 
     <CheckBox
-        android:id="@+id/hidelist"
+        android:id="@+id/suppress_prompt"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginHorizontal="@dimen/screen_edge"

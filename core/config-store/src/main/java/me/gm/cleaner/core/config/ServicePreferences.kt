@@ -2,18 +2,12 @@ package me.gm.cleaner.core.config
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.util.Log
 import androidx.core.content.edit
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.preference.PreferenceManager
-import me.gm.cleaner.core.common.RuntimeFileUtils
-import java.io.File
-import java.io.FileNotFoundException
-import java.io.IOException
 
 // Preference key constants shared by XML preferences and runtime config snapshots.
-private const val DENY_LIST_KEY = "deny_list"
 private const val SORT_BY_KEY = "sort_by"
 private const val MENU_RULE_COUNT_KEY = "rule_count"
 private const val MENU_MOUNT_STATE_KEY = "mount_state"
@@ -30,7 +24,6 @@ private const val FUSE_BPF_BLOCK_ALL_KEY = "fuse_bpf_block_all"
 private const val UPSERT_KEY = "upsert"
 
 object ServicePreferences {
-    private val TAG = "ServicePreferences"
     const val SORT_BY_NAME: Int = 0
     const val SORT_BY_UPDATE_TIME: Int = 1
     @Volatile
@@ -44,16 +37,11 @@ object ServicePreferences {
     lateinit var behaviorStore: BehaviorStore
         private set
 
-    private lateinit var denylistFile: File
-    private var denylistCache: List<String>? = null
-
     // @App
     // @Server
     fun init(context: Context) {
         preferences = PreferenceManager.getDefaultSharedPreferences(context)
         behaviorStore = BehaviorStore(context.filesDir)
-        denylistFile = context.filesDir.resolve(DENY_LIST_KEY)
-        denylistCache = null
         ConfiguredPolicyStoreProvider.initialize(context.filesDir)
     }
 
@@ -134,34 +122,6 @@ object ServicePreferences {
     // @App
     // @Server
     fun readRawReadOnly(): String = ConfiguredPolicyStoreProvider.instance.readRawReadOnly()
-
-    // FILE SYSTEM RECORD
-    // @Server
-    var denylist: List<String>
-        @Synchronized
-        get() = try {
-            if (denylistCache == null) {
-                denylistCache = denylistFile.readText(Charsets.UTF_8)
-                    .lineSequence()
-                    .filterNot { it.isBlank() }
-                    .toList()
-            }
-            denylistCache!!
-        } catch (e: IOException) {
-            if (e !is FileNotFoundException) {
-                Log.w(TAG, "Failed to read denylist", e)
-            }
-            emptyList()
-        }
-        @Synchronized
-        set(value) {
-            try {
-                denylistCache = value
-                RuntimeFileUtils.writeTextAtomically(denylistFile, value.joinToString("\n"))
-            } catch (e: IOException) {
-                Log.e(TAG, "Failed to write denylist", e)
-            }
-        }
 
     // EXTRA
     // @App

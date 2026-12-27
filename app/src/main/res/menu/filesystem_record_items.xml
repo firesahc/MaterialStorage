@@ -14,7 +14,11 @@
         android:title="@string/menu_copy" />
 
     <item
-        android:id="@+id/menu_add_to_hide_list"
-        android:title="@string/menu_add_to_hide_list" />
+        android:id="@+id/menu_hide_records"
+        android:title="@string/menu_hide_records" />
+
+    <item
+        android:id="@+id/menu_stop_recording"
+        android:title="@string/menu_stop_recording" />
 
 </menu>

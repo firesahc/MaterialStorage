@@ -20,6 +20,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.distinctUntilChanged
+import me.gm.cleaner.client.BehaviorSettings
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.gm.cleaner.BuildConfig
@@ -90,6 +93,8 @@ class FileSystemRecordViewModel(application: Application) :
 
     // 查询切换可能来自主线程或清理对话框的 IO 线程。游标和列表只在 dispatcher 上使用。
     private var queryScope: CoroutineScope? = null
+    private var activeFilter: Filter? = null
+    private var displayedFilter: Filter? = null
     private var history: RecordHistory<FileSystemEvent>? = null
     private lateinit var records: RecordListBuffer<FileSystemRecordModel>
     private var cleared = false
@@ -183,6 +188,8 @@ class FileSystemRecordViewModel(application: Application) :
     private fun cancelQuery() {
         val scope = queryScope ?: return
         queryScope = null
+        activeFilter = null
+        displayedFilter = null
         scope.cancel()
         // 与查询任务使用同一队列，排在旧查询返回之后、新查询打开之前。
         dispatcher.executor.execute {
@@ -204,25 +211,25 @@ class FileSystemRecordViewModel(application: Application) :
         cancelQuery()
         val scope = CoroutineScope(SupervisorJob(viewModelScope.coroutineContext[Job]) + dispatcher)
         queryScope = scope
+        val filter = currentFilter()
+        activeFilter = filter
         launchQueryTask(opening = true) {
             val t0 = SystemClock.elapsedRealtime()
-            records = RecordListBuffer(scope) { publish(scope, FileSystemRecordState.Done(it)) }
             packageInfoCache.clear()
             policyIndex = null
             ensureActive()
 
-            val service = CleanerClient.service
-            if (service == null) {
+            val service = filter?.connection?.remote
+            if (filter == null || service == null || filter.connection !== CleanerClient.connection) {
                 if (BuildConfig.DEBUG) Log.e("CleanerTest", "FileSystemRecord.reload: server not ready")
                 publish(this, FileSystemRecordState.Unavailable)
                 return@launchQueryTask
             }
 
+            records = RecordListBuffer(scope) { publish(scope, FileSystemRecordState.Done(it, filter)) }
             val cursor = try {
-                service.queryAllRecords(
-                    isHideAppSpecificStorage,
-                    if (isSearching) queryText else null,
-                )
+                check(BehaviorSettings.ready.value)
+                service.queryFilteredRecords(filter.hideSpecific, filter.text, filter.revision)
             } catch (e: Exception) {
                 if (BuildConfig.DEBUG) Log.e("CleanerTest", "FileSystemRecord.reload: query failed", e)
                 publish(this, FileSystemRecordState.Unavailable)
@@ -247,14 +254,36 @@ class FileSystemRecordViewModel(application: Application) :
         }
     }
 
-    private val _checkedFilterAppsFlow: MutableStateFlow<Set<String>> =
-        MutableStateFlow(ServicePreferences.denylist.toSet())
-    var checkedFilterApps: Set<String>
-        get() = _checkedFilterAppsFlow.value
-        set(value) {
-            ServicePreferences.denylist = value.toList()
-            _checkedFilterAppsFlow.value = value
-        }
+    private val _checkedFilterAppsFlow = combine(BehaviorSettings.state, BehaviorSettings.ready) { state, ready ->
+        if (ready) state.displayRevision else null
+    }.distinctUntilChanged()
+    val checkedFilterApps: Set<String> get() = BehaviorSettings.state.value.hiddenRecordPackages
+
+    class Filter internal constructor(
+        internal val connection: CleanerClient.Connection,
+        val hideSpecific: Boolean, val text: String, val revision: String,
+    )
+
+    private fun currentFilter() = CleanerClient.connection?.let {
+        Filter(it, isHideAppSpecificStorage, if (isSearching) queryText else "",
+            BehaviorSettings.state.value.displayRevision)
+    }
+
+    @Synchronized
+    fun markDisplayed(filter: Filter) {
+        if (activeFilter === filter) displayedFilter = filter
+    }
+
+    // 只接受完成列表提交的那次查询。防抖、服务重连、重载时拒绝沿用旧确认。
+    @Synchronized
+    fun confirmedFilter(): Filter? = displayedFilter?.takeIf { filter ->
+        val now = currentFilter() ?: return null
+        BehaviorSettings.ready.value && filter === activeFilter &&
+            filter.connection === now.connection && filter.hideSpecific == now.hideSpecific &&
+            filter.text == now.text && filter.revision == now.revision &&
+            (_fileSystemRecordLiveData.value as? FileSystemRecordState.Done)?.filter === filter
+    }
+
     private val _isHideAppSpecificStorageFlow: MutableStateFlow<Boolean> =
         MutableStateFlow(ServicePreferences.isHideAppSpecificStorage)
     var isHideAppSpecificStorage: Boolean
@@ -264,47 +293,59 @@ class FileSystemRecordViewModel(application: Application) :
             _isHideAppSpecificStorageFlow.value = value
         }
 
-    private val fileSystemChangeObserver = FileChangeListener(this)
-
     private var connectionJob: Job? = null
-    private var loadingStarted = false
-    private var observerRegistered = false
 
-    private fun registerFileChangeObserverOnce() {
-        if (observerRegistered) {
-            return
-        }
-        try {
-            CleanerClient.service?.registerFileChangeObserver(fileSystemChangeObserver)
-            observerRegistered = true
-        } catch (e: Exception) {
-            if (BuildConfig.DEBUG) Log.e("CleanerTest", "FileSystemRecord: register observer failed", e)
+    fun startLoadingRecord() {
+        if (connectionJob?.isActive == true) return
+        connectionJob = viewModelScope.launch {
+            CleanerClient.connections.collectLatest { connection ->
+                cancelQuery()
+                if (connection == null) {
+                    publish(this, FileSystemRecordState.Unavailable)
+                    return@collectLatest
+                }
+                val observer = FileChangeListener(this@FileSystemRecordViewModel, connection)
+                try {
+                    withContext(Dispatchers.IO) { connection.remote.registerFileChangeObserver(observer) }
+                    combine(
+                        _checkedFilterAppsFlow, _isHideAppSpecificStorageFlow,
+                        _isSearchingFlow, _queryTextFlow,
+                    ) { _, _, _, _ -> }.collectLatest {
+                        cancelQuery()
+                        delay(SEARCH_DEBOUNCE_MS)
+                        setLoading()
+                        reload()
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("MC/Record", "Record observer unavailable", e)
+                    publish(this, FileSystemRecordState.Unavailable)
+                } finally {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { connection.remote.unregisterFileChangeObserver(observer) }
+                    }
+                }
+            }
         }
     }
 
-    fun startLoadingRecord() {
-        if (loadingStarted) {
-            return
-        }
-        loadingStarted = true
-        connectionJob = viewModelScope.launch {
-            // pingBinder 是同步 Binder 调用；放到 IO，避免 server 假死时卡住主线程。
-            val ready = withContext(Dispatchers.IO) { CleanerClient.waitForBinder() }
-            if (!ready || CleanerClient.service == null) {
-                if (BuildConfig.DEBUG) Log.e("CleanerTest", "FileSystemRecord: server not ready after timeout")
-                publish(this, FileSystemRecordState.Unavailable)
-                return@launch
-            }
-            registerFileChangeObserverOnce()
-            combine(
-                _checkedFilterAppsFlow, _isHideAppSpecificStorageFlow,
-                _isSearchingFlow, _queryTextFlow,
-            ) { _, _, _, _ -> }.collectLatest {
-                // 防抖期间保留已显示的列表，但旧查询的待刷批次不能再发布。
-                cancelQuery()
-                // 搜索/过滤变化防抖：避免每敲一个字就重新查库并映射整页记录。
-                delay(SEARCH_DEBOUNCE_MS)
+    fun pruneVisible(confirmed: Filter, failed: () -> Unit) {
+        viewModelScope.launch {
+            try {
+                check(confirmed === confirmedFilter())
                 setLoading()
+                withContext(Dispatchers.IO) {
+                    check(CleanerClient.connection === confirmed.connection)
+                    confirmed.connection.remote.pruneFilteredRecords(
+                        confirmed.hideSpecific, confirmed.text, confirmed.revision,
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed()
+            } finally {
                 reload()
             }
         }
@@ -313,16 +354,8 @@ class FileSystemRecordViewModel(application: Application) :
     fun retryLoading() {
         connectionJob?.cancel()
         connectionJob = null
-        loadingStarted = false
+        BehaviorSettings.retryLoad()
         setLoading()
-        if (observerRegistered) {
-            try {
-                CleanerClient.service?.unregisterFileChangeObserver(fileSystemChangeObserver)
-            } catch (e: Exception) {
-                if (BuildConfig.DEBUG) Log.w("CleanerTest", "FileSystemRecord: unregister observer failed", e)
-            }
-            observerRegistered = false
-        }
         startLoadingRecord()
     }
 
@@ -346,7 +379,7 @@ class FileSystemRecordViewModel(application: Application) :
         launchQueryTask {
             if (isHideAppSpecificStorage && isAppSpecificStorage ||
                 event.packageName in checkedFilterApps ||
-                isSearching && !event.path.contains(queryText, true)
+                isSearching && !event.path.matchesRecordSearch(queryText)
             ) return@launchQueryTask
             records.onEvent(mapEvent(event))
         }
@@ -357,13 +390,6 @@ class FileSystemRecordViewModel(application: Application) :
         synchronized(this) {
             cleared = true
             cancelQuery()
-        }
-        if (observerRegistered) {
-            try {
-                CleanerClient.service?.unregisterFileChangeObserver(fileSystemChangeObserver)
-            } catch (e: Exception) {
-                if (BuildConfig.DEBUG) Log.w("CleanerTest", "FileSystemRecord: unregister observer failed", e)
-            }
         }
         dispatcher.close()
     }
@@ -381,19 +407,29 @@ sealed class FileSystemRecordState {
     data object Loading : FileSystemRecordState()
     data object Unavailable : FileSystemRecordState()
     data class LoadingMore(val progress: Int) : FileSystemRecordState()
-    data class Done(val list: List<FileSystemRecordModel>) : FileSystemRecordState()
+    data class Done(val list: List<FileSystemRecordModel>, val filter: FileSystemRecordViewModel.Filter) : FileSystemRecordState()
 }
 
 // https://stackoverflow.com/questions/12204740/messenger-to-remote-service-causing-memory-leak/12206516#12206516
-class FileChangeListener(viewModel: FileSystemRecordViewModel) : IFileChangeObserver.Stub() {
+private class FileChangeListener(
+    viewModel: FileSystemRecordViewModel,
+    private val connection: CleanerClient.Connection,
+) : IFileChangeObserver.Stub() {
     private val viewModelRef: WeakReference<FileSystemRecordViewModel> = WeakReference(viewModel)
 
     override fun onEvent(
         timeMillis: Long, packageName: String, path: String, flags: Int,
         isAppSpecificStorage: Boolean
     ) {
+        if (connection !== CleanerClient.connection) return
         viewModelRef.get()?.onFileEvent(
             FileSystemEvent(timeMillis, packageName, path, flags), isAppSpecificStorage
         )
     }
+}
+
+// SQLite lower() 默认只折叠 ASCII，% 和 _ 在路径搜索中均为普通字符。
+internal fun String.matchesRecordSearch(query: String): Boolean {
+    fun String.foldAscii() = map { if (it in 'A'..'Z') it.lowercaseChar() else it }.joinToString("")
+    return query.isEmpty() || foldAscii().contains(query.foldAscii())
 }

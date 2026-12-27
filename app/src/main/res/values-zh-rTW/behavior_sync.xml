@@ -1,0 +1,8 @@
+<resources>
+    <string name="behavior_query_failed">篩選條件已變更或無法確認刪除結果，請重新整理後再試。</string>
+    <string name="behavior_write_failed">記錄與提示設定儲存失敗，請檢查設定後再試。</string>
+    <string name="behavior_pending">已儲存，等待服務同步。</string>
+    <string name="behavior_synced">服務和媒體 Hook 已收到設定，掛載狀態可能仍在更新。</string>
+    <string name="behavior_partial">服務已套用設定，媒體 Hook 尚未確認。</string>
+    <string name="behavior_limited">服務端已套用記錄設定，部分系統監控可能保留。</string>
+</resources>

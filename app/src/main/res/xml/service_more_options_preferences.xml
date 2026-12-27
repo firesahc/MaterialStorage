@@ -18,6 +18,12 @@
             android:title="@string/open_wizard_by_default_title"
             app:iconSpaceReserved="false" />
 
+        <Preference
+            android:key="manage_behavior"
+            android:title="@string/behavior_manage"
+            android:summary="@string/behavior_manage_summary"
+            app:iconSpaceReserved="false" />
+
         <rikka.preference.SimpleMenuPreference
             android:defaultValue="files"
             android:entries="@array/wizard_root_dir_entries"
