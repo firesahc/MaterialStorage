@@ -358,6 +358,13 @@ object SystemService {
         }
     }
 
+    fun activeUserIdsOrThrow(): Set<Int> =
+        getUsers(excludePartial = true, excludeDying = true, excludePreCreated = true)
+            .map { it.id }.toSet()
+
+    fun installedPackageNamesOrThrow(userId: Int): List<String> =
+        checkNotNull(getInstalledPackages(0, userId)?.list).map { it.packageName }
+
     @JvmStatic
     fun getInstalledPackagesNoThrow(flags: Int, userId: Int): List<PackageInfo> {
         return try {

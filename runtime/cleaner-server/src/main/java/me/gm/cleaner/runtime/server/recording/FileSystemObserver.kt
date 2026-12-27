@@ -153,10 +153,17 @@ class FileSystemObserver(private val server: CleanerServer) : BaseObserver() {
             PRUNE_DELETE_ALL -> database.clearAllTables()
             PRUNE_DELETE_APP_SPECIFIC -> dao.deleteAppSpecificStorageRecords()
             PRUNE_UNINSTALLED -> {
-                val uninstalledApps = dao.recordedPackages().toSet() -
-                        SystemService.getInstalledPackagesFromAllUsersNoThrow(0)
-                            .map { it.packageName }.toSet() + VfsRuntimePolicy.currentPolicy().behavior.deniedPackages
-                dao.deleteTimeBefore(System.currentTimeMillis(), *uninstalledApps.toTypedArray())
+                val cutoff = System.currentTimeMillis()
+                pruneUninstalledRecords(
+                    recorded = dao.recordedPackages(),
+                    users = SystemService::activeUserIdsOrThrow,
+                    packages = SystemService::installedPackageNamesOrThrow,
+                    installed = { name, id -> SystemService.getPackageInfo(name, 0, id) != null },
+                ) { names ->
+                    database.runInTransaction {
+                        names.chunked(900).forEach { dao.deleteTimeBefore(cutoff, *it.toTypedArray()) }
+                    }
+                }
             }
 
             PRUNE_DISTINCT -> dao.distinct()

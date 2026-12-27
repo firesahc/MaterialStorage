@@ -315,9 +315,8 @@ public class CleanerService extends ICleanerService.Stub {
                              final boolean isHideAppSpecificStorage, @Nullable final String queryText) {
         enforceManager(BuildConfig.DEBUG ? "pruneRecords" : 18);
         final var observer = ObserverManager.INSTANCE.getObserver(FileSystemObserver.class);
-        if (observer != null) {
-            observer.prune(method, packageNames, isHideAppSpecificStorage, queryText);
-        }
+        if (observer == null) throw new IllegalStateException("Recording unavailable");
+        observer.prune(method, packageNames, isHideAppSpecificStorage, queryText);
     }
 
     @Override

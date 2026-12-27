@@ -1,0 +1,3 @@
+<resources>
+    <string name="filesystem_record_prune_uninstalled_failed">Couldn’t clean up records for uninstalled apps. Check the service and try again.</string>
+</resources>

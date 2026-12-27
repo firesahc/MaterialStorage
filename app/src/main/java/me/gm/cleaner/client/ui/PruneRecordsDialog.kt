@@ -6,6 +6,7 @@ import android.text.format.Formatter
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.ListView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatDialogFragment
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
@@ -65,7 +66,7 @@ class PruneRecordsDialog : AppCompatDialogFragment() {
         }
         // 2
         itemToAction += getString(R.string.filesystem_record_uninstalled_apps) to {
-            CleanerClient.service?.pruneRecords(PRUNE_UNINSTALLED.toLong(), null, false, null)
+            checkNotNull(CleanerClient.service).pruneRecords(PRUNE_UNINSTALLED.toLong(), null, false, null)
         }
         // 3
         itemToAction += getString(R.string.filesystem_record_distinct) to {
@@ -103,6 +104,24 @@ class PruneRecordsDialog : AppCompatDialogFragment() {
                     parentViewModel
                     dismiss()
                     itemToAction[action].second()
+                }
+
+                2 -> lifecycleScope.launch {
+                    val model = parentViewModel
+                    model.setLoading()
+                    try {
+                        withContext(Dispatchers.IO) { itemToAction[action].second() }
+                        header = refreshDescription(header, listView)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Toast.makeText(
+                            requireContext(), R.string.filesystem_record_prune_uninstalled_failed,
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } finally {
+                        model.reload()
+                    }
                 }
 
                 else -> lifecycleScope.launch(Dispatchers.IO) {
