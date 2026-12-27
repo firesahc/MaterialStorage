@@ -1,0 +1,24 @@
+<resources>
+    <string name="batch_boot_failed">Could not change startup settings. Check the storage service and try again.</string>
+    <string name="batch_picker_expired">Selection expired. Reopen the list and try again.</string>
+    <string name="batch_apps_unavailable">Cannot load apps. Check the storage service and try again.</string>
+    <string name="batch_export_scope">Includes mount rules only. Read-only rules and other settings are excluded.</string>
+    <string name="batch_export_failed">Could not export mount rules. Check the save location and try again.</string>
+    <string name="batch_export_done">Mount rules exported.</string>
+    <string name="batch_read_failed">Cannot read the selected file. Check file access and try again.</string>
+    <string name="batch_invalid_file">Unsupported file format. Select an exported mount rules file.</string>
+    <string name="batch_empty">No apps available for this operation.</string>
+    <string name="batch_scope">This replaces rules of the same type for the selected apps across all Android users. An empty result clears existing rules of that type.</string>
+    <string name="batch_preview">Review changes</string>
+    <string name="batch_none_selected">Select at least one app.</string>
+    <string name="batch_unchanged">No rule changes needed.</string>
+    <string name="batch_counts">Apps with new rules: %1$d\nReplaced: %2$d\nCleared: %3$d\nUnchanged: %4$d</string>
+    <string name="batch_clear">Clear existing rules</string>
+    <string name="batch_replace">Replace existing rules</string>
+    <string name="batch_add">Add rules</string>
+    <string name="batch_apply">Apply template</string>
+    <string name="batch_unknown">Could not confirm the result. Refresh and check the rules before trying again.</string>
+    <string name="batch_conflict">Rules changed. Nothing was saved. Review the changes again.</string>
+    <string name="batch_saved">Rules saved. Apps updated: %d</string>
+    <string name="batch_pending">Rules saved. Service sync could not be confirmed. Check the service status.</string>
+</resources>

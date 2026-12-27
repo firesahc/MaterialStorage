@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="editor_save_run">儲存並執行</string>
+    <string name="editor_save_only">僅儲存規則</string>
+    <string name="editor_back">返回編輯</string>
+    <string name="editor_skip_remount">不重新掛載並離開</string>
+    <string name="editor_permission_unavailable">暫時無法讀取權限狀態，輕觸重試。</string>
+    <string name="editor_permission_unknown">無法確認權限變更結果，請檢查應用程式權限。</string>
+    <string name="editor_clear_mount">清空草稿中的掛載規則</string>
+    <string name="editor_clear_read_only">清空草稿中的唯讀規則</string>
+    <string name="editor_mount_scope">掛載規則影響的應用程式\n%1$s</string>
+    <string name="editor_read_only_scope">唯讀規則影響的應用程式\n%1$s</string>
+    <string name="editor_mount_result">掛載規則</string>
+    <string name="editor_partial_result">掛載規則已儲存。唯讀規則發生下列問題。</string>
+    <string name="editor_read_only_result">唯讀規則</string>
+    <string name="editor_save_unknown">無法確認儲存結果，請重新載入規則後檢查。</string>
+    <string name="editor_sync_unknown">已儲存的變更可能尚未同步至儲存服務。</string>
+    <string name="editor_files_failed">規則已儲存，部分檔案操作失敗。請檢查原始和目標資料夾。</string>
+    <string name="editor_files_unknown">規則已儲存，無法確認檔案操作結果。再次操作前，請檢查原始和目標資料夾。</string>
+    <string name="editor_remount_unknown">無法確認重新掛載要求，請檢查掛載狀態。</string>
+</resources>

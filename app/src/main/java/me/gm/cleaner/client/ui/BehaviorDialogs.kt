@@ -67,7 +67,7 @@ internal fun Fragment.showBehaviorPicker(kind: Kind) {
     AppPickerDialog().apply {
         arguments = bundleOf("title" to kind.title, "summary" to detail)
         setAllAppsSupplier {
-            CleanerClient.getInstalledPackagesOrNull(0).orEmpty().distinctBy { it.packageName }
+            CleanerClient.getInstalledPackagesOrNull(0)?.distinctBy { it.packageName }
         }
         setSelection(before)
         addOnPositiveButtonClickListener { apps ->

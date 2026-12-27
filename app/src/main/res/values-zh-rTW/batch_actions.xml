@@ -1,0 +1,24 @@
+<resources>
+    <string name="batch_boot_failed">無法變更開機啟動設定，請檢查儲存服務後再試。</string>
+    <string name="batch_picker_expired">選擇已失效，請重新開啟清單。</string>
+    <string name="batch_apps_unavailable">無法取得應用程式清單，請檢查儲存服務後再試。</string>
+    <string name="batch_export_scope">僅匯出掛載規則，不含唯讀規則和其他設定。</string>
+    <string name="batch_export_failed">掛載規則匯出失敗，請檢查儲存位置後再試。</string>
+    <string name="batch_export_done">掛載規則已匯出。</string>
+    <string name="batch_read_failed">無法讀取所選檔案，請檢查檔案存取權限後再試。</string>
+    <string name="batch_invalid_file">不支援此檔案格式，請選擇已匯出的掛載規則檔案。</string>
+    <string name="batch_empty">沒有可供此次操作的應用程式。</string>
+    <string name="batch_scope">將取代所選應用程式在所有 Android 使用者下的同類規則。產生的規則為空時，將清除原有同類規則。</string>
+    <string name="batch_preview">預覽變更</string>
+    <string name="batch_none_selected">請至少選擇一個應用程式。</string>
+    <string name="batch_unchanged">規則沒有變更。</string>
+    <string name="batch_counts">新增規則 %1$d 個應用程式，取代 %2$d 個，清除 %3$d 個，無變更 %4$d 個。</string>
+    <string name="batch_clear">將清除規則</string>
+    <string name="batch_replace">將取代規則</string>
+    <string name="batch_add">將新增規則</string>
+    <string name="batch_apply">套用範本</string>
+    <string name="batch_unknown">無法確認儲存結果，請重新整理並檢查規則後再決定是否重試。</string>
+    <string name="batch_conflict">規則已變更，本次未儲存。請重新預覽後確認。</string>
+    <string name="batch_saved">已儲存 %d 個應用程式的規則變更。</string>
+    <string name="batch_pending">規則已儲存，無法確認服務是否已同步。請檢查服務狀態。</string>
+</resources>

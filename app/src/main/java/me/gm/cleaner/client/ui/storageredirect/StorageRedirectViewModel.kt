@@ -27,7 +27,6 @@ import me.gm.cleaner.client.ui.hasMountProblem
 import me.gm.cleaner.client.PackageAssociations
 import me.gm.cleaner.core.config.ConfigSourceHealth
 import me.gm.cleaner.core.config.ConfiguredPolicyStoreProvider
-import me.gm.cleaner.core.config.PolicyStoreFailureKind
 import me.gm.cleaner.core.config.PolicyStoreResult
 import me.gm.cleaner.core.config.replaceReadOnlyRules
 import me.gm.cleaner.core.config.replaceRedirectRules
@@ -405,14 +404,6 @@ class StorageRedirectViewModel(private val application: Application, state: Save
             "writeMountRules: service=${CleanerClient.service != null}, " +
                     "ruleCount=${mountRules.size}, packages=$packageNames"
         )
-        if (result.changed) CleanerClient.service?.let { service ->
-            try {
-                service.notifySrChanged()
-                Log.i("MC/Test", "writeMountRules: notifySrChanged success")
-            } catch (e: Exception) {
-                Log.e("MC/Test", "writeMountRules: notifySrChanged failed", e)
-            }
-        }
         return result
     }
 
@@ -461,12 +452,6 @@ class StorageRedirectViewModel(private val application: Application, state: Save
             "writeReadOnlyPaths: service=${CleanerClient.service != null}, " +
                     "readOnlyCount=${readOnlyPaths.size}, packages=$packageNames"
         )
-        if (result.changed) try {
-            CleanerClient.service?.notifyReadOnlyChanged()
-            Log.i("MC/Test", "writeReadOnlyPaths: notifyReadOnlyChanged success")
-        } catch (e: Exception) {
-            Log.e("MC/Test", "writeReadOnlyPaths: notifyReadOnlyChanged failed", e)
-        }
         return result
     }
 
@@ -512,13 +497,6 @@ class StorageRedirectViewModel(private val application: Application, state: Save
         }
     }
 
-    fun policyFailureMessage(failureKind: PolicyStoreFailureKind?): Int = when (failureKind) {
-        PolicyStoreFailureKind.CORRUPT_SOURCE -> R.string.storage_redirect_policy_corrupt
-        PolicyStoreFailureKind.REVISION_CONFLICT -> R.string.storage_redirect_policy_conflict
-        PolicyStoreFailureKind.INVALID_MUTATION -> R.string.storage_redirect_policy_invalid
-        PolicyStoreFailureKind.IO_FAILURE, null -> R.string.storage_redirect_policy_write_failed
-    }
-
     fun initMountWizard(pi: PackageInfo) {
         wizard = MountWizard(pi)
         viewModelScope.launch {
@@ -558,7 +536,7 @@ class StorageRedirectViewModel(private val application: Application, state: Save
         }
     }
 
-    fun setPackagePermission(ai: ApplicationInfo, permission: String, grant: Boolean) {
+    fun setPackagePermission(ai: ApplicationInfo, permission: String, grant: Boolean): Boolean {
         val userId = ai.uid.toUserId()
         Log.i(
             "MC/Test",
@@ -570,16 +548,18 @@ class StorageRedirectViewModel(private val application: Application, state: Save
                 "MC/Test",
                 "setPackagePermission: binder dead, service=${CleanerClient.service != null}"
             )
-            return
+            return false
         }
         try {
-            CleanerClient.service?.setPackagePermission(
+            val service = CleanerClient.service ?: return false
+            service.setPackagePermission(
                 ai, permission, isRuntime(permission), userId, grant
             )
             Log.i(
                 "MC/Test",
                 "setPackagePermission: success for ${ai.packageName}, permission=$permission"
             )
+            return true
         } catch (e: DeadObjectException) {
             Log.e(
                 "MC/Test",
@@ -597,6 +577,7 @@ class StorageRedirectViewModel(private val application: Application, state: Save
                 e
             )
         }
+        return false
     }
 }
 

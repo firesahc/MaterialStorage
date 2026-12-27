@@ -65,7 +65,7 @@ class PermissionsCategoryAdapter(
         val grantResult = try {
             CleanerClient.service?.getPackagePermission(
                 ai, permission, viewModel.isRuntime(permission)
-            ) ?: PackageManager.PERMISSION_DENIED
+            )
         } catch (e: Exception) {
             Log.e(
                 "MC/Test",
@@ -73,12 +73,19 @@ class PermissionsCategoryAdapter(
                         "permission=$permission",
                 e
             )
-            PackageManager.PERMISSION_DENIED
+            null
         }
-        viewModel.permissionToGrant[permission] = grantResult
         val binding = (holder as ItemViewHolder).binding
         binding.title.setText(storagePermissionTranslations[permission]!!)
-        binding.summary.setText(checkPermissionResultTranslations[grantResult]!!)
+        val summary = grantResult?.let { checkPermissionResultTranslations[it] }
+        if (grantResult == null || summary == null) {
+            viewModel.permissionToGrant.remove(permission)
+            binding.summary.setText(R.string.editor_permission_unavailable)
+            binding.root.setOnClickListener { notifyItemChanged(position) }
+            return
+        }
+        viewModel.permissionToGrant[permission] = grantResult
+        binding.summary.setText(summary)
 
         val context = binding.root.context
         val popupWindow = SimpleMenuPopupWindow(context)
@@ -96,24 +103,10 @@ class PermissionsCategoryAdapter(
                 "onItemClick: permission=$permission, clicked=$clicked, " +
                         "packageName=${ai.packageName}"
             )
-            try {
-                when (clicked) {
-                    PackageManager.PERMISSION_GRANTED -> viewModel.setPackagePermission(
-                        ai, permission, true
-                    )
-                    PackageManager.PERMISSION_DENIED -> viewModel.setPackagePermission(
-                        ai, permission, false
-                    )
-                }
-                notifyItemChanged(position)
-            } catch (tr: Throwable) {
-                Log.e(
-                    "MC/Test",
-                    "onItemClick: error for ${ai.packageName}, permission=$permission",
-                    tr
-                )
-                Toast.makeText(context, tr.message ?: tr.javaClass.simpleName, Toast.LENGTH_SHORT).show()
+            if (!viewModel.setPackagePermission(ai, permission, clicked == PackageManager.PERMISSION_GRANTED)) {
+                Toast.makeText(context, R.string.editor_permission_unknown, Toast.LENGTH_LONG).show()
             }
+            notifyItemChanged(position)
         }
         binding.root.setOnClickListener {
             val itemView = holder.itemView

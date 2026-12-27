@@ -2,7 +2,6 @@ package me.gm.cleaner.client.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
@@ -10,8 +9,6 @@ import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Toast
-import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.core.content.edit
@@ -25,7 +22,6 @@ import com.google.android.material.snackbar.Snackbar
 import com.topjohnwu.superuser.internal.Utils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -33,34 +29,26 @@ import kotlinx.coroutines.withContext
 import me.gm.cleaner.R
 import me.gm.cleaner.app.ConfirmationDialog
 import me.gm.cleaner.client.CleanerClient
-import me.gm.cleaner.client.queryAssociations
-import me.gm.cleaner.client.ui.storageredirect.MountWizard
-import me.gm.cleaner.client.ui.storageredirect.RedirectReachabilityAnalyzer
 import me.gm.cleaner.dao.RootPreferences
-import me.gm.cleaner.dao.ServiceMoreOptionsPreferences
-import me.gm.cleaner.core.config.ConfiguredPolicyStoreProvider
-import me.gm.cleaner.core.config.ServicePreferences
-import me.gm.cleaner.core.config.BatchCommitResult
-import me.gm.cleaner.core.config.StoragePolicyBatchEdit
-import me.gm.cleaner.core.config.toPolicyRuleIndex
-import me.gm.cleaner.core.config.getPackageSrZipped
 import me.gm.cleaner.net.NOTIFICATION_CHANNEL
 import me.gm.cleaner.settings.BaseSettingsFragment
 import me.gm.cleaner.settings.theme.ThemeUtil
 import me.gm.cleaner.starter.Starter
-import me.gm.cleaner.core.common.RuntimeFileUtils
 import me.gm.cleaner.core.common.RuntimeFileUtils.toUserId
 import me.gm.cleaner.util.PermissionUtils
 import me.gm.cleaner.util.RequesterFragment
 import me.gm.cleaner.util.fitsSystemWindowInsets
 import me.gm.cleaner.util.fixEdgeEffect
 import me.gm.cleaner.util.overScrollIfContentScrollsPersistent
-import org.json.JSONObject
 import java.util.Locale
 
 class MoreOptionsFragment : BaseSettingsFragment() {
-    private lateinit var shareLauncher: ActivityResultLauncher<String>
-    private lateinit var importLauncher: ActivityResultLauncher<Array<String>>
+    private val shareLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> uri?.let { exportMountRules(it) } }
+    private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { selectBatchApps(BatchAction.IMPORT, it) }
+    }
     private val notifyPreferencesChangedListener: NotifyServerPreferenceChangeListener
         get() = NotifyServerPreferenceChangeListener()
 
@@ -119,89 +107,6 @@ class MoreOptionsFragment : BaseSettingsFragment() {
                 CleanerClient.service?.notifyPreferencesChanged()
             }
         }
-    }
-
-    override fun onCreateView(
-        inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
-    ): View {
-        shareLauncher = registerForActivityResult(
-            ActivityResultContracts.CreateDocument("text/*")
-        ) { uri ->
-            if (uri == null) return@registerForActivityResult
-            lifecycleScope.launch(Dispatchers.IO) {
-                runCatching {
-                    requireContext().contentResolver.openOutputStream(uri)?.use {
-                        val bb = ServicePreferences.readRawStorageRedirect().toByteArray()
-                        it.write(bb)
-                    }
-                }
-            }
-        }
-        importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri == null) return@registerForActivityResult
-            lifecycleScope.launch(Dispatchers.IO) {
-                try {
-                    val input = requireContext().contentResolver.openInputStream(uri)!!.use {
-                        JSONObject(String(it.readBytes()))
-                    }
-                    val inputPackageNames = input.keys().asSequence().toList()
-                    AppPickerDialog()
-                        .apply {
-                            val inputApps = inputPackageNames.mapNotNull {
-                                CleanerClient.service?.getPackageInfo(it, 0)
-                            }
-                            // 一次快照建索引：逐包 getPackageSrCount() 会各自重新解析策略文件，
-                            // 大模板（几百个包）上就是几百次全量解析。
-                            val counts = ConfiguredPolicyStoreProvider.instance.snapshots.value
-                                .toPolicyRuleIndex()
-                            setAllAppsSupplier { inputApps }
-                            setSelection(
-                                inputPackageNames.asSequence()
-                                    .filter { counts.srCount(it) == 0 }
-                                    .toSet()
-                            )
-                            addOnPositiveButtonClickListener { checkedApps ->
-                                MainScope().launch(Dispatchers.IO) {
-                                    val tx = StoragePolicyBatchEdit()
-                                    for (packageInfo in checkedApps) {
-                                        val list = mutableListOf<Pair<String, String>>()
-                                        val rules = input.getJSONArray(packageInfo.packageName)
-                                        for (i in 0 until rules.length()) {
-                                            val rule = rules.getJSONArray(i)
-                                            list.add(rule.getString(0) to rule.getString(1))
-                                        }
-                                        tx.putRedirect(list, listOf(packageInfo.packageName))
-                                    }
-                                    val r = tx.commitStructured()
-                                    when (r.overall) {
-                                        BatchCommitResult.Overall.SUCCESS -> CleanerClient.service?.notifySrChanged()
-                                        BatchCommitResult.Overall.FAILURE -> {
-                                            Log.e("MC/Policy", "import template batch commit failed: stageFailed=${r.stageFailed}, redirect=${r.redirect?.error}")
-                                            return@launch
-                                        }
-                                        BatchCommitResult.Overall.PARTIAL -> {
-                                            Log.e("MC/Policy", "unexpected partial commit: redirect=${r.redirect}, readOnly=${r.readOnly}")
-                                            return@launch
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        .show(childFragmentManager, null)
-                } catch (e: Throwable) {
-                    withContext(Dispatchers.Main.immediate) {
-                        Toast.makeText(requireContext(), e.message, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        }
-        return super.onCreateView(inflater, container, savedInstanceState)
-    }
-
-    override fun onDestroyView() {
-        super.onDestroyView()
-        shareLauncher.unregister()
-        importLauncher.unregister()
     }
 
     override fun onResume() {
@@ -368,9 +273,12 @@ class MoreOptionsFragment : BaseSettingsFragment() {
                 }
         }
 
-        findPreference<Preference>(getString(R.string.share_key))?.setOnPreferenceClickListener {
-            shareLauncher.launch("storage_redirect")
-            true
+        findPreference<Preference>(getString(R.string.share_key))?.apply {
+            summary = getString(R.string.batch_export_scope)
+            setOnPreferenceClickListener {
+                shareLauncher.launch("storage_redirect")
+                true
+            }
         }
 
         findPreference<Preference>(getString(R.string.import_key))?.setOnPreferenceClickListener {
@@ -378,103 +286,16 @@ class MoreOptionsFragment : BaseSettingsFragment() {
             true
         }
 
-        val applyReadOnlyTemplateTo = findPreference<Preference>(
-            getString(R.string.apply_read_only_template_to_key)
-        )
-        applyReadOnlyTemplateTo?.setOnPreferenceClickListener {
-            AppPickerDialog()
-                .apply {
-                    val installedNonsystemApps = CleanerClient.getInstalledPackagesOrNull(0)?.filter {
-                        it.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM == 0
-                    } ?: emptyList()
-                    setAllAppsSupplier { installedNonsystemApps }
-                    addOnPositiveButtonClickListener { checkedApps ->
-                        val readOnlyPaths =
-                            ServiceMoreOptionsPreferences.editReadOnlyTemplate.sorted()
-                        MainScope().launch(Dispatchers.IO) {
-                            val tx = StoragePolicyBatchEdit()
-                            val selectedApps = checkedApps.mapNotNull { packageInfo ->
-                                installedNonsystemApps.firstOrNull { it.packageName == packageInfo.packageName }
-                            }
-                            for (pi in selectedApps) {
-                                val rules = ConfiguredPolicyStoreProvider.instance
-                                    .getPackageSrZipped(pi.packageName)
-                                val mountedReadOnlyPaths = readOnlyPaths.asSequence()
-                                    .map { path ->
-                                        RedirectReachabilityAnalyzer.mountedPath(rules, path)
-                                    }
-                                    .filterNot { path ->
-                                        RuntimeFileUtils.isKnownAppDirPaths(path, pi.packageName)
-                                    }
-                                    .toList()
-                                tx.putReadOnly(mountedReadOnlyPaths, listOf(pi.packageName))
-                            }
-                            val r = tx.commitStructured()
-                            when (r.overall) {
-                                BatchCommitResult.Overall.SUCCESS -> CleanerClient.service?.notifyReadOnlyChanged()
-                                BatchCommitResult.Overall.FAILURE -> {
-                                    Log.e("MC/Policy", "read-only template batch commit failed: stageFailed=${r.stageFailed}, readOnly=${r.readOnly?.error}")
-                                    return@launch
-                                }
-                                BatchCommitResult.Overall.PARTIAL -> {
-                                    Log.e("MC/Policy", "unexpected partial commit: redirect=${r.redirect}, readOnly=${r.readOnly}")
-                                    return@launch
-                                }
-                            }
-                        }
-                    }
-                }
-                .show(childFragmentManager, null)
-            true
-        }
-
-        val applyMountRulesTemplateTo = findPreference<Preference>(
-            getString(R.string.apply_mount_rules_template_to_key)
-        )
-        applyMountRulesTemplateTo?.setOnPreferenceClickListener {
-            AppPickerDialog()
-                .apply {
-                    val installedNonSystemApps = CleanerClient.getInstalledPackagesOrNull(0)?.filter {
-                        it.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM == 0
-                    } ?: emptyList()
-                    setAllAppsSupplier { installedNonSystemApps }
-                    addOnPositiveButtonClickListener { checkedApps ->
-                        val answers = ServiceMoreOptionsPreferences.editMountRulesTemplate
-                        MainScope().launch(Dispatchers.IO) {
-                            val tx = StoragePolicyBatchEdit()
-                            val selectedApps = checkedApps.mapNotNull { packageInfo ->
-                                installedNonSystemApps.firstOrNull { it.packageName == packageInfo.packageName }
-                            }
-                            for (pi in selectedApps) {
-                                val names = queryAssociations(pi)
-                                if (names == null) {
-                                    withContext(Dispatchers.Main) {
-                                        context?.let { Toast.makeText(it, me.gm.cleaner.R.string.storage_redirect_associations_unavailable, Toast.LENGTH_LONG).show() }
-                                    }
-                                    return@launch
-                                }
-                                val wizard = MountWizard(pi)
-                                // 共享 UID 决定需要保留的目录，批量操作只写入用户勾选的包。
-                                tx.putRedirect(wizard.createRules(answers, names.uidPackages), listOf(pi.packageName))
-                            }
-                            val r = tx.commitStructured()
-                            when (r.overall) {
-                                BatchCommitResult.Overall.SUCCESS -> CleanerClient.service?.notifySrChanged()
-                                BatchCommitResult.Overall.FAILURE -> {
-                                    Log.e("MC/Policy", "mount template batch commit failed: stageFailed=${r.stageFailed}, redirect=${r.redirect?.error}")
-                                    return@launch
-                                }
-                                BatchCommitResult.Overall.PARTIAL -> {
-                                    Log.e("MC/Policy", "unexpected partial commit: redirect=${r.redirect}, readOnly=${r.readOnly}")
-                                    return@launch
-                                }
-                            }
-                        }
-                    }
-                }
-                .show(childFragmentManager, null)
-            true
-        }
+        findPreference<Preference>(getString(R.string.apply_read_only_template_to_key))
+            ?.setOnPreferenceClickListener {
+                selectBatchApps(BatchAction.READ_ONLY)
+                true
+            }
+        findPreference<Preference>(getString(R.string.apply_mount_rules_template_to_key))
+            ?.setOnPreferenceClickListener {
+                selectBatchApps(BatchAction.MOUNT)
+                true
+            }
 
         val autoLogging = findPreference<SwitchPreferenceCompat>(
             getString(me.gm.cleaner.R.string.auto_logging_key)
@@ -544,7 +365,7 @@ class MoreOptionsFragment : BaseSettingsFragment() {
                     }
                 } catch (e: Throwable) {
                     Snackbar
-                        .make(requireView(), e.message.toString(), Snackbar.LENGTH_SHORT)
+                        .make(requireView(), R.string.batch_boot_failed, Snackbar.LENGTH_LONG)
                         .show()
                     return@OnPreferenceChangeListener false
                 }

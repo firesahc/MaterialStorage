@@ -15,13 +15,13 @@ class AskRemountDialog : AppCompatDialogFragment() {
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog =
         MaterialAlertDialogBuilder(requireContext())
             .setMessage(R.string.storage_redirect_remount_instantly)
-            .setPositiveButton(R.string.yes) { _, _ ->
+            .setPositiveButton(R.string.storage_redirect_status_not_mounted_remount) { _, _ ->
                 navigateUp(SAVE_AND_REMOUNT_AND_EXIT)
             }
-            .setNegativeButton(R.string.no) { _, _ ->
+            .setNegativeButton(R.string.editor_skip_remount) { _, _ ->
                 navigateUp(SAVE_AND_EXIT)
             }
-            .setNeutralButton(android.R.string.cancel, null)
+            .setNeutralButton(R.string.editor_back, null)
             .create()
 
     private fun navigateUp(@ExitMode mode: Int) {

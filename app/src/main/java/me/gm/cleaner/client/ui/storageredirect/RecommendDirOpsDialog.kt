@@ -1,7 +1,9 @@
 package me.gm.cleaner.client.ui.storageredirect
 
 import android.app.Dialog
+import android.content.DialogInterface
 import android.os.Bundle
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatDialogFragment
 import androidx.core.os.bundleOf
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -15,7 +17,6 @@ class RecommendDirOpsDialog : AppCompatDialogFragment() {
             by lazy { requireParentFragment() as StorageRedirectFragment }
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
-        val packageName = requireArguments().getString(KEY_PACKAGE_NAME)
         val dirOps = requireArguments().getSerializableCompat<ArrayList<Pair<String, String>>>(KEY_ENTRIES)
             ?: return MaterialAlertDialogBuilder(requireContext()).setCancelable(true).create().apply { dismiss() }
         val moveItems = requireArguments().getBooleanArray(KEY_MOVE_ITEMS)!!
@@ -32,44 +33,43 @@ class RecommendDirOpsDialog : AppCompatDialogFragment() {
 
         return MaterialAlertDialogBuilder(requireContext())
             .setTitle(R.string.storage_redirect_dir_operation_recommendation)
-            .setMultiChoiceItems(entries, checkedItems) { _, which, isChecked ->
+            .setMultiChoiceItems(entries, checkedItems) { dialog, which, isChecked ->
                 checkedItems[which] = isChecked
+                (dialog as AlertDialog).getButton(DialogInterface.BUTTON_POSITIVE).isEnabled =
+                    checkedItems.any { it }
             }
-            .setPositiveButton(R.string.yes) { _, _ ->
+            .setPositiveButton(R.string.editor_save_run) { _, _ ->
+                val chosen = dirOps.indices.filter { checkedItems[it] }
                 parentFragment.save(SAVE_AND_REMOUNT_AND_EXIT) {
-                    dirOps.forEachIndexed { index, (from, to) ->
-                        if (checkedItems[index]) {
-                            if (moveItems[index]) CleanerClient.service?.move(from, to)
-                            else CleanerClient.service?.copy(from, to)
-                        }
+                    executeFileActions(chosen) { index ->
+                        val (from, to) = dirOps[index]
+                        if (moveItems[index]) CleanerClient.service?.move(from, to)
+                        else CleanerClient.service?.copy(from, to)
                     }
                 }
             }
-            .setNegativeButton(R.string.no) { _, _ ->
-                navigateUp()
+            .setNegativeButton(R.string.editor_save_only) { _, _ ->
+                parentFragment.onNavigateUp(SAVE_AND_REMOUNT_AND_EXIT)
             }
-            .setNeutralButton(android.R.string.cancel, null)
-            .create()
-    }
-
-    private fun navigateUp() {
-        parentFragment.onNavigateUp(SAVE_AND_REMOUNT_AND_EXIT)
+            .setNeutralButton(R.string.editor_back, null)
+            .create().apply {
+                setOnShowListener {
+                    getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = checkedItems.any { it }
+                }
+            }
     }
 
     companion object {
-        private const val KEY_PACKAGE_NAME: String = "me.gm.cleaner.key.packageName"
         private const val KEY_ENTRIES: String = "me.gm.cleaner.key.entries"
         private const val KEY_MOVE_ITEMS: String = "me.gm.cleaner.key.moveItems"
         private const val KEY_CHECKED_ITEMS: String = "me.gm.cleaner.key.checkedItems"
 
         fun newInstance(
-            packageName: String,
             entries: ArrayList<Pair<String, String>>,
             moveItems: BooleanArray,
             checkedItems: BooleanArray
         ): RecommendDirOpsDialog = RecommendDirOpsDialog().apply {
             arguments = bundleOf(
-                KEY_PACKAGE_NAME to packageName,
                 KEY_ENTRIES to entries,
                 KEY_MOVE_ITEMS to moveItems,
                 KEY_CHECKED_ITEMS to checkedItems

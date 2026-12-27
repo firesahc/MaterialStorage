@@ -1,0 +1,24 @@
+<resources>
+    <string name="batch_boot_failed">无法更改开机启动设置，请检查存储服务后重试。</string>
+    <string name="batch_picker_expired">选择已失效，请重新打开列表。</string>
+    <string name="batch_apps_unavailable">无法获取应用列表，请检查存储服务后重试。</string>
+    <string name="batch_export_scope">仅导出挂载规则，不含只读规则和其他设置。</string>
+    <string name="batch_export_failed">挂载规则导出失败，请检查保存位置后重试。</string>
+    <string name="batch_export_done">挂载规则已导出。</string>
+    <string name="batch_read_failed">无法读取所选文件，请检查文件访问权限后重试。</string>
+    <string name="batch_invalid_file">文件格式不受支持，请选择已导出的挂载规则文件。</string>
+    <string name="batch_empty">没有可供此次操作的应用。</string>
+    <string name="batch_scope">所选应用在所有 Android 用户下的同类规则将被替换。生成的规则为空时，将清空原有同类规则。</string>
+    <string name="batch_preview">预览更改</string>
+    <string name="batch_none_selected">请至少选择一个应用。</string>
+    <string name="batch_unchanged">规则没有变化。</string>
+    <string name="batch_counts">新增规则 %1$d 个应用，替换 %2$d 个，清空 %3$d 个，无变化 %4$d 个。</string>
+    <string name="batch_clear">将清空规则</string>
+    <string name="batch_replace">将替换规则</string>
+    <string name="batch_add">将新增规则</string>
+    <string name="batch_apply">应用模板</string>
+    <string name="batch_unknown">无法确认保存结果，请刷新并检查规则后再决定是否重试。</string>
+    <string name="batch_conflict">规则已发生变化，本次未保存。请重新预览后确认。</string>
+    <string name="batch_saved">已保存 %d 个应用的规则更改。</string>
+    <string name="batch_pending">规则已保存，无法确认服务是否已同步。请检查服务状态。</string>
+</resources>

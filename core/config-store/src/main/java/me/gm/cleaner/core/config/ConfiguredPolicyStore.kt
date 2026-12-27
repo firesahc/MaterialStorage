@@ -376,11 +376,11 @@ class FileConfiguredPolicyStore(
                 try {
                     val pair = array.getJSONArray(index)
                     if (pair.length() < 2) throw IllegalArgumentException("规则必须包含 source 和 target")
-                    val source = normalizePath(
+                    val source = normalizePolicyPath(
                         pair.getString(0),
                         "redirect[$packageName][$index].source",
                     )
-                    val target = normalizePath(
+                    val target = normalizePolicyPath(
                         pair.getString(1),
                         "redirect[$packageName][$index].target",
                     )
@@ -425,7 +425,7 @@ class FileConfiguredPolicyStore(
             val occurrences = mutableMapOf<String, Int>()
             for (index in 0 until paths.length()) {
                 try {
-                    val path = normalizePath(
+                    val path = normalizePolicyPath(
                         paths.getString(index),
                         "readOnly[$packageName][$index]",
                     )
@@ -480,8 +480,8 @@ class FileConfiguredPolicyStore(
             redirectPolicies = envelope.redirectPolicies.map { policy ->
                 policy.copy(
                     rules = policy.rules.map { rule ->
-                        val source = normalizePath(rule.source, "redirect.${rule.ruleId.value}.source")
-                        val target = normalizePath(rule.target, "redirect.${rule.ruleId.value}.target")
+                        val source = normalizePolicyPath(rule.source, "redirect.${rule.ruleId.value}.source")
+                        val target = normalizePolicyPath(rule.target, "redirect.${rule.ruleId.value}.target")
                         rule.copy(
                             type = if (source == target) RedirectRuleType.PRESERVE else RedirectRuleType.MAP,
                             source = source,
@@ -497,7 +497,7 @@ class FileConfiguredPolicyStore(
         requireReadOnlyOnly(envelope)
         return envelope.copy(
             readOnlyRules = envelope.readOnlyRules.map { rule ->
-                rule.copy(visiblePath = normalizePath(rule.visiblePath, "readOnly.${rule.ruleId.value}"))
+                rule.copy(visiblePath = normalizePolicyPath(rule.visiblePath, "readOnly.${rule.ruleId.value}"))
             },
         )
     }
@@ -559,27 +559,28 @@ class FileConfiguredPolicyStore(
     }
 
     /** 在旧格式进入领域正文时做一次稳定的 POSIX 词法规范化。 */
-    private fun normalizePath(path: String, label: String): String {
-        val raw = path.trim()
-        require(raw.isNotEmpty()) { "$label 不能为空" }
-        require(raw.startsWith('/')) { "$label 必须是绝对路径" }
-        require('\u0000' !in raw) { "$label 不能包含 NUL" }
-
-        val segments = ArrayDeque<String>()
-        raw.split('/').forEach { segment ->
-            when (segment) {
-                "", "." -> Unit
-                ".." -> if (segments.isNotEmpty()) segments.removeLast()
-                else -> segments.addLast(segment)
-            }
-        }
-        return if (segments.isEmpty()) "/" else "/" + segments.joinToString("/")
-    }
-
     private companion object {
         const val STORAGE_REDIRECT_FILE = "storage_redirect"
         const val READ_ONLY_FILE = "read_only"
     }
+}
+
+/** 按 Android 路径语义规范化，预览和写入使用同一规则。 */
+fun normalizePolicyPath(path: String, label: String): String {
+    val raw = path.trim()
+    require(raw.isNotEmpty()) { "$label 不能为空" }
+    require(raw.startsWith('/')) { "$label 必须是绝对路径" }
+    require('\u0000' !in raw) { "$label 不能包含 NUL" }
+
+    val segments = ArrayDeque<String>()
+    raw.split('/').forEach { segment ->
+        when (segment) {
+            "", "." -> Unit
+            ".." -> if (segments.isNotEmpty()) segments.removeLast()
+            else -> segments.addLast(segment)
+        }
+    }
+    return if (segments.isEmpty()) "/" else "/" + segments.joinToString("/")
 }
 
 internal fun writeUtf8Atomically(file: File, content: String) {

@@ -30,7 +30,7 @@ class AppPickerDialog : AppCompatDialogFragment() {
             viewModel.init(pendingPreActions, pendingPostActions)
         } else if (!viewModel.started && arguments?.containsKey("summary") == true) {
             // 进程被回收后，旧的选择基准和回调已丢失，不能拿空名单提交。
-            Toast.makeText(requireContext(), R.string.behavior_not_ready, Toast.LENGTH_LONG).show()
+            Toast.makeText(requireContext(), R.string.batch_picker_expired, Toast.LENGTH_LONG).show()
             dismiss()
         }
     }
@@ -44,7 +44,8 @@ class AppPickerDialog : AppCompatDialogFragment() {
         val dialog = MaterialAlertDialogBuilder(requireContext())
             .setTitle(arguments?.getInt("title", R.string.menu_hide_pick_apps) ?: R.string.menu_hide_pick_apps)
             .setView(binding.root)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
+            .setPositiveButton(arguments?.getInt("positive", android.R.string.ok) ?: android.R.string.ok) { _, _ ->
+                viewModel.onPreview?.invoke(this, viewModel.checkedApps)
                 viewModel.onPositiveButtonClickListeners.forEach { listener ->
                     listener.accept(viewModel.checkedApps)
                 }
@@ -56,12 +57,13 @@ class AppPickerDialog : AppCompatDialogFragment() {
                 val confirm = dialog.getButton(DialogInterface.BUTTON_POSITIVE)
                 confirm.isEnabled = false
                 viewModel.initialized.asLiveData().observe(this) { ready ->
-                    confirm.isEnabled = ready && viewModel.onPositiveButtonClickListeners.isNotEmpty()
+                    confirm.isEnabled = ready && !viewModel.loadFailed && (viewModel.onPreview != null ||
+                            viewModel.onPositiveButtonClickListeners.isNotEmpty())
                     if (ready) {
                         binding.progress.hide()
-                        if (viewModel.allApps.isEmpty()) {
+                        if (viewModel.loadFailed || (viewModel.allApps.isEmpty() && viewModel.checkedApps.isEmpty())) {
                             binding.pickerSummary.append(
-                                "\n" + getString(R.string.filesystem_record_service_unavailable)
+                                "\n" + getString(if (viewModel.loadFailed) R.string.batch_apps_unavailable else R.string.batch_empty)
                             )
                         }
                     }
@@ -138,9 +140,12 @@ class AppPickerDialog : AppCompatDialogFragment() {
         viewModel.onPositiveButtonClickListeners.clear()
     }
 
-    fun setAllAppsSupplier(allAppsSupplier: Supplier<List<PackageInfo>>) = handlePreAction {
+    fun setAllAppsSupplier(allAppsSupplier: Supplier<List<PackageInfo>?>) = handlePreAction {
         viewModel.allAppsSupplier = allAppsSupplier
     }
+
+    internal fun onPreview(listener: (AppPickerDialog, Set<PackageInfo>) -> Unit) =
+        handlePostAction { viewModel.onPreview = listener }
 
     fun setSelectionApps(checkedApps: Set<PackageInfo>) = handlePostAction {
         viewModel.checkedApps = checkedApps

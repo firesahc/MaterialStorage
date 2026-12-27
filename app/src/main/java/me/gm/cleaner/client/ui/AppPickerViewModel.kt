@@ -19,6 +19,9 @@ class AppPickerViewModel(application: Application) : AndroidViewModel(applicatio
     internal val onPositiveButtonClickListeners: MutableSet<Consumer<Set<PackageInfo>>> =
         mutableSetOf()
 
+    // 从当前对话框取得宿主，避免旋转后继续操作旧 Fragment。
+    internal var onPreview: ((AppPickerDialog, Set<PackageInfo>) -> Unit)? = null
+
     private val _checkedAppsFlow: MutableStateFlow<Set<PackageInfo>> = MutableStateFlow(emptySet())
     var checkedApps: Set<PackageInfo>
         get() = _checkedAppsFlow.value
@@ -41,10 +44,12 @@ class AppPickerViewModel(application: Application) : AndroidViewModel(applicatio
             _filterTextFlow.value = value
         }
 
-    internal var allAppsSupplier: Supplier<List<PackageInfo>> = Supplier {
+    internal var allAppsSupplier: Supplier<List<PackageInfo>?> = Supplier {
         application.packageManager.getInstalledPackages(0)
     }
-    val allApps: List<PackageInfo> by lazy { allAppsSupplier.get() }
+    private val loadedApps: List<PackageInfo>? by lazy { allAppsSupplier.get() }
+    internal val loadFailed: Boolean get() = loadedApps == null
+    val allApps: List<PackageInfo> get() = loadedApps.orEmpty()
     var showingApps: List<AppPickerModel> = emptyList()
         private set
 

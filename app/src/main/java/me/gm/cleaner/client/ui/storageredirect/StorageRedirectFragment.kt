@@ -1,6 +1,5 @@
 package me.gm.cleaner.client.ui.storageredirect
 
-import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -14,13 +13,13 @@ import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.annotation.IntDef
-import androidx.core.net.toUri
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.fragment.findNavController
 import androidx.navigation.fragment.navArgs
 import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.GridLayoutManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -42,15 +41,14 @@ import me.gm.cleaner.dao.AppLabelCache
 import me.gm.cleaner.dao.ServiceMoreOptionsPreferences
 import me.gm.cleaner.databinding.StorageRedirectFragmentBinding
 import me.gm.cleaner.net.NetworkConnectionState
-import me.gm.cleaner.net.Website
 import me.gm.cleaner.util.DividerDecoration
+import me.gm.cleaner.core.config.PolicyStoreResult
 import me.gm.cleaner.core.common.RuntimeFileUtils
 import me.gm.cleaner.util.PermissionUtils
 import me.gm.cleaner.core.common.RuntimeSystemProperties
 import me.gm.cleaner.util.fixEdgeEffect
 import me.gm.cleaner.util.listFormat
 import me.gm.cleaner.util.overScrollIfContentScrollsPersistent
-import me.gm.cleaner.util.startActivitySafe
 import me.gm.cleaner.widget.recyclerview.submitDiffList
 
 class StorageRedirectFragment : BaseFragment() {
@@ -161,17 +159,7 @@ class StorageRedirectFragment : BaseFragment() {
                         args.pi.packageName.startsWith("com.") &&
                         args.pi.packageName.contains(".android.providers.media"))
             ) {
-                ConfirmationDialog
-                    .newInstance(getString(R.string.storage_redirect_confirm_media))
-                    .apply {
-                        addOnPositiveButtonClickListener {
-                            it.startActivitySafe(
-                                Intent(Intent.ACTION_VIEW).apply {
-                                    data = Website.mediaProviderManager.toUri()
-                                }
-                            )
-                        }
-                    }
+                InfoDialog.newInstance(getString(R.string.storage_redirect_confirm_media))
                     .show(childFragmentManager, null)
             }
             if (args.pi.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0) {
@@ -286,6 +274,8 @@ class StorageRedirectFragment : BaseFragment() {
         inflater.inflate(R.menu.toolbar_save, menu)
         inflater.inflate(R.menu.toolbar_add_read_only_template, menu)
         inflater.inflate(R.menu.applist_item, menu)
+        menu.findItem(R.id.menu_delete_all_mount_rules).setTitle(R.string.editor_clear_mount)
+        menu.findItem(R.id.menu_delete_all_read_only).setTitle(R.string.editor_clear_read_only)
     }
 
     private fun showAssociations(names: PackageAssociations) {
@@ -323,7 +313,8 @@ class StorageRedirectFragment : BaseFragment() {
             if (names != viewModel.associations) {
                 showAssociations(names)
                 InfoDialog.newInstance(getString(R.string.storage_redirect_associations_changed) +
-                    "\n" + names.uidPackages.joinToString() + "\n" + names.processPackages.joinToString())
+                    "\n\n" + getString(R.string.editor_mount_scope, names.processPackages.joinToString("\n")) +
+                    "\n\n" + getString(R.string.editor_read_only_scope, names.uidPackages.joinToString("\n")))
                     .show(childFragmentManager, null)
                 return@launch
             }
@@ -386,7 +377,6 @@ class StorageRedirectFragment : BaseFragment() {
                     }
                     RecommendDirOpsDialog
                         .newInstance(
-                            args.pi.packageName,
                             entries,
                             moveItems.toBooleanArray(),
                             checkedItems.toBooleanArray()
@@ -528,39 +518,91 @@ class StorageRedirectFragment : BaseFragment() {
         }
     }
 
-    internal fun save(@ExitMode mode: Int, directoryOps: () -> Unit = {}) {
+    internal fun save(
+        @ExitMode mode: Int,
+        directoryOps: () -> FileActionResult = { FileActionResult.COMPLETED },
+    ) {
         withConfirmedPackages { names ->
             val remount = mode == SAVE_AND_REMOUNT_AND_EXIT
+            val permissions = viewModel.permissionToGrant.toMap()
+            val app = args.pi.applicationInfo
             saving = viewLifecycleOwner.lifecycleScope.launch {
+                val warnings = mutableListOf<Int>()
                 val failure = withContext(Dispatchers.IO) {
-                    // 目录操作、两类配置写入及重新挂载使用同一次确认的范围。
-                    val redirectResult = viewModel.writeMountRules(names.processPackages)
-                    if (!redirectResult.success) return@withContext redirectResult
-                    val readOnlyResult = viewModel.writeReadOnlyPaths(names.uidPackages)
-                    if (!readOnlyResult.success) return@withContext readOnlyResult
-                    directoryOps()
-                    null
+                    val mount = saveStep { viewModel.writeMountRules(names.processPackages) }
+                    if (!mount.success) return@withContext ruleSaveMessages(mount, null)
+                    if (mount.changed && !requestService { CleanerClient.service?.notifySrChanged() }) {
+                        warnings += R.string.editor_sync_unknown
+                    }
+                    val readOnly = saveStep { viewModel.writeReadOnlyPaths(names.uidPackages) }
+                    if (!readOnly.success) return@withContext ruleSaveMessages(mount, readOnly)
+                    if (readOnly.changed && !requestService { CleanerClient.service?.notifyReadOnlyChanged() }) {
+                        warnings += R.string.editor_sync_unknown
+                    }
+                    when (try {
+                        directoryOps()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("MC/Policy", "Directory operation unconfirmed", e)
+                        FileActionResult.UNKNOWN
+                    }) {
+                        FileActionResult.COMPLETED -> Unit
+                        FileActionResult.FAILED -> warnings += R.string.editor_files_failed
+                        FileActionResult.UNKNOWN -> warnings += R.string.editor_files_unknown
+                    }
+                    emptyList<Int>()
                 }
-                if (failure != null) {
-                    Toast.makeText(requireContext(), viewModel.policyFailureMessage(failure.failureKind),
-                        Toast.LENGTH_LONG).show()
+                if (failure.isNotEmpty()) {
+                    showSaveFeedback(failure + warnings)
                     return@launch
                 }
                 withContext(Dispatchers.IO) {
-                    viewModel.permissionToGrant.entries.forEach { (permission, grant) ->
+                    permissions.forEach { (permission, grant) ->
                         if (grant != PackageManager.PERMISSION_GRANTED &&
-                            (remount || viewModel.isRuntime(permission))
-                        ) {
-                            viewModel.setPackagePermission(args.pi.applicationInfo, permission, true)
-                        }
+                            (remount || viewModel.isRuntime(permission)) &&
+                            !viewModel.setPackagePermission(app, permission, true)
+                        ) warnings += R.string.editor_permission_unknown
                     }
                     if (remount && viewModel.runningStatus?.isNotEmpty() == true) {
-                        CleanerClient.service?.remount(names.processPackages.toTypedArray())
+                        val requested = requestService {
+                            CleanerClient.service?.remount(names.processPackages.toTypedArray())
+                        }
+                        if (!requested) warnings += R.string.editor_remount_unknown
                     }
                 }
+                if (warnings.isNotEmpty()) showSaveFeedback(warnings.distinct())
                 findNavController().navigateUp()
             }
         }
+    }
+
+    private fun showSaveFeedback(messages: List<Int>) {
+        val message = messages.joinToString("\n") { getString(it) }
+        val manager = requireActivity().supportFragmentManager
+        if (!manager.isStateSaved) {
+            InfoDialog.newInstance(message).show(manager, null)
+        } else {
+            Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun saveStep(write: () -> PolicyStoreResult): PolicyStoreResult = try {
+        write()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("MC/Policy", "Unable to confirm rule write", e)
+        PolicyStoreResult(success = false, changed = false, revision = "")
+    }
+
+    private fun requestService(call: () -> Unit?): Boolean = try {
+        call() != null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("MC/Policy", "Service request unconfirmed", e)
+        false
     }
 }
 
