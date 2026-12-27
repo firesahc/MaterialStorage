@@ -231,6 +231,14 @@ class ServiceStatusFormatterTest {
     }
 
     @Test
+    fun summarySeparatesCurrentStateFromDiagnosticErrors() {
+        val recovered = OrchestratedLayerStatus(state = "HEALTHY", lastError = "old error")
+        assertNull(ServiceStatusFormatter.firstProblem(fake, listOf("VFS" to recovered)))
+        val degraded = OrchestratedLayerStatus(state = "DEGRADED", lastError = "technical detail")
+        assertEquals("problem_VFS_degraded", ServiceStatusFormatter.firstProblem(fake, listOf("VFS" to degraded)))
+    }
+
+    @Test
     fun `firstProblem 全健康无错误返回null_非健康优先于DEGRADED`() {
         val healthy = OrchestratedLayerStatus(state = "HEALTHY")
         assertNull(

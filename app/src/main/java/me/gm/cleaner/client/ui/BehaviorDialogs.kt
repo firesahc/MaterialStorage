@@ -93,13 +93,12 @@ class StopRecordingDialog : AppCompatDialogFragment() {
                 }
                 val hide = binding.hideHistory.isChecked
                 BehaviorSettings.stopRecording(name, hide) { newlyHidden ->
+                    if (!newlyHidden) return@stopRecording
                     val view = owner.view ?: return@stopRecording
                     val saved = BehaviorSettings.state.value
-                    Snackbar.make(view, R.string.behavior_recording_saved, Snackbar.LENGTH_LONG).apply {
-                        if (newlyHidden) {
-                            setAction(R.string.undo_hide_only) { BehaviorSettings.undoHide(name, saved) }
-                        }
-                    }.show()
+                    Snackbar.make(view, R.string.behavior_recording_saved, Snackbar.LENGTH_LONG)
+                        .setAction(R.string.undo_hide_only) { BehaviorSettings.undoHide(name, saved) }
+                        .show()
                 }
             }
             .create()

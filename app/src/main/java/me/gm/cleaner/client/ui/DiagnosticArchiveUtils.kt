@@ -99,7 +99,7 @@ private fun Fragment.createDiagnosticsArchiveAndShare(context: Context) {
             withContext(Dispatchers.Main) {
                 Toast.makeText(
                     context,
-                    "${context.getString(R.string.diagnostics_archive_failed)} ${e.message}",
+                    R.string.diagnostics_archive_failed,
                     Toast.LENGTH_SHORT
                 ).show()
             }

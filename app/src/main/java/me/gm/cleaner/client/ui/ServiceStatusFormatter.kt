@@ -272,10 +272,10 @@ object ServiceStatusFormatter {
         val problem = layers.firstOrNull { (_, layer) ->
             layer.state !in setOf("HEALTHY", "DEGRADED")
         } ?: layers.firstOrNull { (_, layer) ->
-            layer.state == "DEGRADED" || layer.lastError != null
+            layer.state == "DEGRADED"
         }
         return problem?.let { (name, layer) ->
-            val detail = layer.lastError ?: stateLabel(s, layer.state)
+            val detail = stateLabel(s, layer.state)
             s.get(R.string.service_status_problem_detail, name, detail)
         }
     }

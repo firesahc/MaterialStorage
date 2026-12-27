@@ -13,13 +13,13 @@
     <string name="menu_sort_by_name_title">App name</string>
     <string name="menu_sort_by_update_time_title">Update time</string>
     <string name="sort_title">Sort by</string>
-    <string name="menu_rule_count">Ruled apps first</string>
+    <string name="menu_rule_count">Apps with rules first</string>
     <string name="menu_mount_state">Mount state</string>
     <string name="menu_hide_title">Hide</string>
     <string name="menu_hide_system_app_title">System apps</string>
     <string name="menu_hide_disabled_app_title">Disabled apps</string>
-    <string name="menu_hide_no_storage_permissions_title">No storage permissions apps</string>
-    <string name="menu_hide_pick_apps">Pick apps</string>
+    <string name="menu_hide_no_storage_permissions_title">Apps without storage permissions</string>
+    <string name="menu_hide_pick_apps">Select apps</string>
     <string name="menu_select_all">Select all</string>
     <string name="menu_invert_selection">Invert selection</string>
     <string name="menu_unselect_all">Unselect all</string>
@@ -27,7 +27,7 @@
     <string name="refresh">Refresh</string>
     <string name="diagnostics_archive">Export diagnostics package</string>
     <string name="share_diagnostics_archive">Share diagnostics package</string>
-    <string name="diagnostics_archive_failed">Failed to export diagnostics package:</string>
+    <string name="diagnostics_archive_failed">Could not export or share diagnostics. Check available storage and sharing apps, then try again.</string>
     <string name="diagnostics_archive_privacy_title">Export diagnostics package?</string>
     <string name="diagnostics_archive_privacy_message">The package may contain device details, process and mount state, logcat output, DataBus snapshots, redirect rules, and file paths. Basic identifiers are redacted, but please share it only with people you trust.</string>
     <string name="diagnostics_archive_privacy_confirm">Export</string>
@@ -35,40 +35,39 @@
     <string name="mounted_apps_title">Configured apps</string>
     <string name="menu_hide_records">Hide records for this app</string>
     <string name="menu_stop_recording">Stop recording this app</string>
-    <string name="menu_resume_recording">Allow recording this app</string>
-    <string name="confirm_stop_recording">Once the service applies this setting, it will stop saving new records for %1$s across all users. You cannot recover unsaved events. History, storage rules and prompts stay unchanged. Some system monitoring may continue.</string>
+    <string name="menu_resume_recording">Resume recording for this app</string>
+    <string name="confirm_stop_recording">%1$s\n\nOnce applied, new file operations for this app will no longer be recorded. Unsaved events cannot be recovered.\n\nHistory, storage rules and prompt settings are preserved. This applies to all users. Some system monitoring may continue.</string>
     <string name="also_hide_history">Also hide existing records</string>
-    <string name="undo_hide_only">Show records</string>
+    <string name="undo_hide_only">Undo hiding only</string>
     <string name="uninstalled_check_failed">Could not confirm that all selected apps are uninstalled. No settings were removed. Refresh and try again.</string>
     <string name="manage_app_rules">Manage rules</string>
     <string name="template_target_unavailable">Could not verify the installed app. Open its rules from the app list.</string>
     <string name="behavior_hidden_apps">Apps with hidden records</string>
     <string name="behavior_recording_apps">Apps excluded from recording</string>
     <string name="behavior_prompt_apps">Apps with muted storage prompts</string>
-    <string name="behavior_hidden_summary">Hide records from the list and search for all users. Recording settings stay the same. Clear a selection to show its records again.</string>
-    <string name="behavior_recording_summary">For all users, stop saving new events processed while the exclusion is active. History and rules stay intact. Some system monitoring may continue. Clear a selection to allow recording again.</string>
-    <string name="behavior_prompt_summary">Mute storage suggestions and missing media prompts for all users. Alerts about service failures stay on. Clear a selection to allow prompts again.</string>
+    <string name="behavior_hidden_summary">Hide records from the list and search without changing recording settings. Uncheck an app to show its records again.\nApplies to all users of each selected package.</string>
+    <string name="behavior_recording_summary">Stop saving new events processed while this setting is active. History and rules are preserved. Some system monitoring may continue. Uncheck to follow global recording settings.\nApplies to all users of each selected package.</string>
+    <string name="behavior_prompt_summary">Mute storage suggestions and media access prompts for selected apps. Service alerts stay on. Uncheck to restore prompts.\nApplies to all users of each selected package.</string>
     <string name="behavior_manage">Manage records and prompts</string>
-    <string name="behavior_manage_summary">Choose which apps to hide, exclude from recording or mute. Each choice applies to all users of that package.</string>
+    <string name="behavior_manage_summary">Choose which apps to hide records for, stop recording or mute storage prompts for.</string>
     <string name="behavior_migration_title">The hide list is now three separate settings</string>
     <string name="behavior_migration_message">For apps on the old list, records stay hidden and storage prompts stay muted. The service will also stop saving new records, including shared storage events previously saved in the background.\n\nHistory and rules are preserved. Resuming recording cannot recover unsaved events. To change any setting, open Manage records and prompts and clear the apps individually or in bulk.</string>
-    <string name="behavior_changed">Settings changed. Review the hidden apps list.</string>
+    <string name="behavior_changed">Settings changed. Review “Apps with hidden records”.</string>
     <string name="behavior_not_ready">Record and prompt settings are unavailable. Try again later.</string>
     <string name="behavior_hidden_saved">Records hidden. Recording settings unchanged.</string>
-    <string name="behavior_recording_saved">Exclusion saved. History and rules are preserved.</string>
-    <string name="behavior_saved">Setting saved</string>
+    <string name="behavior_recording_saved">History hidden. Unhiding it keeps recording turned off.</string>
     <string name="delete">Delete</string>
-    <string name="delete_all_mount_rules">Delete all mount rules</string>
-    <string name="delete_all_read_only">Delete all read only</string>
+    <string name="delete_all_mount_rules">Delete mount rules</string>
+    <string name="delete_all_read_only">Delete read-only rules</string>
     <string name="save">Save</string>
-    <string name="quit_without_save">Changes aren\'t saved yet, are you sure you want to quit?</string>
+    <string name="quit_without_save">Discard unsaved changes?</string>
     <string name="undo">Undo</string>
 
     <!-- Settings -->
     <string name="service_and_notification_header">Service &amp; Notifications</string>
     <string name="start_on_boot_key" translatable="false">start_on_boot</string>
-    <string name="start_on_boot_title">Start Storage service on boot</string>
-    <string name="start_on_boot_summary">Make sure the service works fine on your device before ticking.</string>
+    <string name="start_on_boot_title">Start the storage service at boot</string>
+    <string name="start_on_boot_summary">Check that the storage service works before enabling this option.</string>
     <string name="post_notification_key" translatable="false">post_notification</string>
     <string name="post_notification_title">Receive update notifications</string>
     <string name="check_update_key" translatable="false">check_update</string>
@@ -102,58 +101,57 @@
     <string name="dark_theme_on">Always on</string>
     <string name="follow_system">Follow system</string>
     <string name="black_dark_theme_key" translatable="false">black_dark_theme</string>
-    <string name="black_dark_theme_title">Black dark theme</string>
+    <string name="black_dark_theme_title">Pure black background</string>
 
     <!-- Service More Options -->
 
     <string name="open_wizard_by_default_key" translatable="false">open_wizard_by_default</string>
-    <string name="open_wizard_by_default_title">Open wizard by default</string>
+    <string name="open_wizard_by_default_title">Use the rule wizard by default</string>
     <string name="wizard_root_dir_name_key" translatable="false">wizard_root_dir_name</string>
-    <string name="wizard_root_dir_name_title">Directory for saved useful data</string>
-    <string name="wizard_root_dir_name_summary">Where data goes when the wizard option \'The app saves valuable data in shared storage\' is checked: /storage/emulated/0/Android/data/&lt;package&gt;/files or /storage/emulated/0/Android/data/&lt;package&gt;/sdcard. The sdcard dir is removed on uninstall.</string>
-    <string name="wizard_root_dir_hint">Removed on uninstall when sdcard is selected.</string>
+    <string name="wizard_root_dir_name_title">Default storage folder for the wizard</string>
+    <string name="wizard_root_dir_name_summary">Choose the default app-specific folder for the wizard.</string>
+    <string name="wizard_root_dir_hint">Both files and sdcard are app-specific folders. Uninstalling the app may remove their contents.</string>
     <string name="share_key" translatable="false">share</string>
-    <string name="share_title">Export</string>
+    <string name="share_title">Export mount rules</string>
     <string name="advanced_header">Advanced</string>
     <string name="import_key" translatable="false">import</string>
-    <string name="import_title">Import</string>
+    <string name="import_title">Import mount rules</string>
     <string name="edit_mount_rules_template_key" translatable="false">edit_mount_rules_template</string>
     <string name="edit_mount_rules_template_title">Edit mount rules template</string>
     <string name="apply_mount_rules_template_to_key" translatable="false">apply_mount_rules_template_to</string>
-    <string name="apply_mount_rules_template_to_title">Apply mount rules template to…</string>
+    <string name="apply_mount_rules_template_to_title">Apply mount template to apps</string>
     <string name="edit_read_only_template_key" translatable="false">edit_read_only_template</string>
     <string name="edit_read_only_template_title">Edit read only template</string>
     <string name="apply_read_only_template_to_key" translatable="false">apply_read_only_template_to</string>
     <string name="add_read_only_template">Add the read-only template to this app</string>
-    <string name="apply_read_only_template_to_title">Apply read only template to…</string>
+    <string name="apply_read_only_template_to_title">Apply read-only template to apps</string>
     <string name="apply_template_on_package_added_key" translatable="false">apply_template_on_package_added</string>
-    <string name="apply_template_on_package_added_title">Apply mount rules template to new package automatically</string>
+    <string name="apply_template_on_package_added_title">Apply the mount template to newly installed apps</string>
     <string name="applied_template_to_package">Applied template to %s</string>
-    <string name="aggressively_prompt_for_reading_media_files_title">Aggressively prompt for reading media files</string>
-    <string name="aggressively_prompt_for_reading_media_files_summary">Many unnecessary prompts will appear, but if you are unfamiliar with the storage redirect feature, enabling it can help reduce unintended problems.</string>
-    <string name="auto_logging_title">Save logcat to files for diagnostics</string>
-    <string name="auto_logging_summary">Continuously writes logcat output to /data/local/tmp/cleaner_logs/. Useful for troubleshooting boot or crash issues.</string>
-    <string name="auto_logging_stats_summary">Logs: %1$s across %2$d files</string>
+    <string name="aggressively_prompt_for_reading_media_files_title">Additional media access prompts</string>
+    <string name="aggressively_prompt_for_reading_media_files_summary">Show additional prompts when redirection might prevent an app from reading media files.</string>
+    <string name="auto_logging_title">Save diagnostic logs automatically</string>
+    <string name="auto_logging_summary">Save system logs to /data/local/tmp/cleaner_logs/ for troubleshooting. Logs may contain app details and file paths.</string>
+    <string name="auto_logging_stats_summary">Log size: %1$s. Files: %2$d</string>
     <string name="log_stats_unavailable">Log stats temporarily unavailable</string>
     <string name="log_stats_service_unavailable">Storage service not running. Please start the service.</string>
     <string name="app_category_default" translatable="false">https://raw.githubusercontent.com/MaterialCleaner/AppsTypeMarks/main/</string>
-    <string name="app_category_title">Online Apps Type Marks</string>
+    <string name="app_category_title">Online app categories</string>
     <string name="record_shared_storage_title">Record file operations in shared storage</string>
-    <string name="record_external_app_specific_storage_title">(Experimental) Record file operations in external app-specific storage</string>
-    <string name="record_external_app_specific_storage_summary">Enabling apps to access their specific storage via FUSE, which will cause a significant performance regression.</string>
-    <string name="fuse_bpf_block_all_title">(Experimental) FUSE BPF interception scope (reserved)</string>
-    <string name="fuse_bpf_block_all_summary">Reserved compatibility option: the install path is always intercepted per the recording policy and removal is always passed through, so this switch currently does not change native behavior. Kept for old platforms and future extension.</string>
-    <string name="upsert_title">Save data using upsert</string>
-    <string name="upsert_summary">Only keep the latest one for duplicate data.</string>
+    <string name="record_external_app_specific_storage_title">Record file operations in app-specific folders (experimental)</string>
+    <string name="record_external_app_specific_storage_summary">Use FUSE to record operations in app-specific folders on external storage. This may significantly slow down reads and writes.</string>
+    <string name="fuse_bpf_block_all_title">FUSE BPF compatibility option</string>
+    <string name="fuse_bpf_block_all_summary">Kept for compatibility. This switch has no effect on interception in this version.</string>
+    <string name="upsert_title">Merge duplicate records</string>
+    <string name="upsert_summary">When an app repeats an operation on the same path, update the existing timestamp instead of adding another record.</string>
     <string name="storage_redirect_prompt">Storage Redirect Prompt</string>
     <string name="add_mount_rule_to_fix_prompt">Would you like to add these mount rules to fix this?</string>
     <string name="migrate_file">Migrate the file</string>
     <string name="no_prompt_for_this_app">Mute storage prompts for this app</string>
     <string name="prompt_redirected_to_internal">Affected by storage redirect, %1$s saved media files to private path %2$s.</string>
-    <string name="prompt_redirect_to_internal_not_allowed">The storage redirect settings you are using for %1$s attempt to let it save media files to a private path %2$s, however, this is not permitted by the system.</string>
-    <string name="prompt_media_not_found">Affected by storage redirect, %1$s is not accessible to media file %2$s.</string>
-    <string name="prompt_media_not_found_aggressively">Media file %2$s may not be readable due to storage redirect affecting %1$s.
-        You are seeing this message because you have enabled Service Settings - More Options - Aggressively prompt for reading media files.</string>
+    <string name="prompt_redirect_to_internal_not_allowed">The system does not allow %1$s to save media at the redirected private path %2$s.</string>
+    <string name="prompt_media_not_found">Storage redirection prevents %1$s from reading %2$s.</string>
+    <string name="prompt_media_not_found_aggressively">Storage redirection may prevent %1$s from reading %2$s. This alert is enabled by “Additional media access prompts”.</string>
 
     <!-- Service Status -->
     <string name="root_available">Available</string>
@@ -172,10 +170,10 @@
     <string name="status_details_expand">Expand status details</string>
     <string name="status_details_collapse">Collapse status details</string>
     <string name="service_status_stopped_title">Storage redirect stopped</string>
-    <string name="service_status_stopped_configured">%d apps configured. Start the service to resume redirect.</string>
+    <string name="service_status_stopped_configured">Configured apps: %d. Start the service to resume redirection.</string>
     <string name="service_status_healthy_configured_title">Storage redirect is running</string>
     <string name="service_status_ready_title">Storage redirect is ready</string>
-    <string name="service_status_degraded_title">Storage redirect is degraded</string>
+    <string name="service_status_degraded_title">Some storage features are unavailable</string>
     <string name="service_status_unavailable_title">Storage redirect unavailable</string>
     <string name="service_status_checking_title">Checking storage service status</string>
     <string name="service_status_reconnecting_title">Reconnecting to storage service</string>
@@ -184,9 +182,9 @@
     <string name="service_status_reading_title">Reading runtime status</string>
     <string name="service_status_start_failed_title">Storage redirect failed to start</string>
     <string name="service_status_not_running_title">Storage redirect is not running</string>
-    <string name="service_status_daemon_connected_reading">Daemon connected, reading orchestrated status</string>
-    <string name="service_status_configured_waiting">%d apps configured, waiting for service readiness</string>
-    <string name="service_status_wait_orchestrator">Waiting for orchestrated status</string>
+    <string name="service_status_daemon_connected_reading">Connected to the storage service. Checking status…</string>
+    <string name="service_status_configured_waiting">Configured apps: %d. Waiting for the service.</string>
+    <string name="service_status_wait_orchestrator">Checking service status…</string>
     <string name="service_status_root_unavailable">Root unavailable</string>
     <string name="service_status_starting_short">Starting</string>
     <string name="service_status_start_failed_short">Start failed</string>
@@ -199,26 +197,26 @@
     <string name="service_status_problem_daemon_failed">Issue: daemon failed to start. Check logs.</string>
     <string name="service_status_problem_root_unavailable">Issue: Root is unavailable, so VFS redirect cannot work.</string>
     <string name="service_status_hint_media_provider_hook_unavailable">Hint: MediaProvider Hook is not connected yet. Media path correction and FUSE compatibility are temporarily unavailable.</string>
-    <string name="service_status_summary_healthy">Main redirect and compatibility layers are available</string>
+    <string name="service_status_summary_healthy">File redirection and media compatibility are working</string>
     <string name="service_status_summary_ready_no_rules">Service is ready, no mount rules configured yet</string>
     <string name="service_status_summary_degraded">Check the layer states below to confirm main capability availability</string>
     <string name="service_status_summary_unavailable">Core redirect is unavailable. See the issue below.</string>
-    <string name="service_status_configured_apps">%d apps</string>
+    <string name="service_status_configured_apps">Configured apps: %d</string>
     <string name="service_status_mounted_packages">%d handled</string>
-    <string name="service_status_recorded_processes">%d processes</string>
+    <string name="service_status_recorded_processes">Processes: %d</string>
     <string name="service_status_failed_processes">Processes with current mount failures: %d</string>
     <string name="service_status_total_failures">Total mount failures: %d</string>
-    <string name="service_status_attempts">%d attempts</string>
+    <string name="service_status_attempts">Attempts: %d</string>
     <string name="service_status_top_error_code">Last error: %1$s</string>
     <string name="service_status_retry_with_max">Attempt %1$d/%2$d</string>
     <string name="service_status_retry">Attempt %d</string>
     <string name="service_status_problem_detail">Issue: %1$s - %2$s</string>
     <string name="service_status_stale_reboot">Version mismatch (%1$s), please reboot your phone</string>
-    <string name="runtime_layer_vfs">VFS main redirect</string>
+    <string name="runtime_layer_vfs">File system redirection (VFS)</string>
     <string name="runtime_layer_media_provider_hook">Media library path correction</string>
-    <string name="runtime_layer_fuse_native">FUSE compatibility layer</string>
-    <string name="runtime_layer_databus">DataBus snapshots</string>
-    <string name="runtime_layer_control_plane">Control plane</string>
+    <string name="runtime_layer_fuse_native">File access compatibility (FUSE)</string>
+    <string name="runtime_layer_databus">Policy sync (DataBus)</string>
+    <string name="runtime_layer_control_plane">Service connections</string>
     <string name="runtime_state_healthy">Healthy</string>
     <string name="runtime_state_degraded">Degraded</string>
     <string name="runtime_state_stale">Stale</string>
@@ -229,8 +227,8 @@
     <string name="runtime_state_disabled">Disabled</string>
     <string name="hook_connected">MediaProvider Hook connected</string>
     <string name="hook_waking_media_provider">Waking MediaProvider</string>
-    <string name="hook_recovery_cooldown_remaining">Recovery cooldown · %s remaining</string>
-    <string name="hook_bridge_connected_missing">Bridge connected, MediaProvider not registered for %d checks</string>
+    <string name="hook_recovery_cooldown_remaining">Recovery available in %s</string>
+    <string name="hook_bridge_connected_missing">Bridge connected. Checks without MediaProvider registration: %d</string>
     <string name="hook_bridge_waiting">Bridge connected, waiting for MediaProvider Hook</string>
     <string name="hook_bridge_reconnecting">Hook bridge reconnecting · %s</string>
     <string name="hook_binder_disconnected">Hook Binder disconnected</string>
@@ -259,8 +257,8 @@
     <string name="control_hook_bridge_disconnected">Hook bridge disconnected</string>
     <string name="control_media_provider_registered">MediaProvider registered</string>
     <string name="control_media_provider_unregistered">MediaProvider unregistered</string>
-    <string name="control_reconnect_scheduled">Reconnect scheduled</string>
-    <string name="control_wake_scheduled">Wake scheduled</string>
+    <string name="control_reconnect_scheduled">Reconnection scheduled</string>
+    <string name="control_wake_scheduled">Wake-up scheduled</string>
     <string name="control_cooldown">Cooldown %s</string>
     <string name="toast_service_started_configured">Service started. Apps configured for redirection: %d.</string>
     <string name="toast_service_started_empty">Service started. No mount rules configured.</string>
@@ -268,11 +266,10 @@
     <string name="parent_directory">..</string>
 
     <!-- Service -->
-    <string name="no_root_access">Can\'t access root</string>
     <string name="confirm_restart_service">Restart Storage service</string>
     <string name="service_need_upgrade">SERVICE NEED UPGRADE</string>
     <string name="service_need_reboot">Update installed, please reboot your phone</string>
-    <string name="service_exception_logcat_shutdown">The logcat is shutdown, please restart the Storage service.</string>
+    <string name="service_exception_logcat_shutdown">Log collection stopped. Restart the storage service.</string>
     <string name="service_settings">Material Storage</string>
     <string name="file_picker_title">Pick file</string>
     <string name="file_picker_unselected">Selected file</string>
@@ -280,8 +277,8 @@
     <string name="file_picker_error_starts_with">Not a dir in %s</string>
     <string name="enabled">%s enabled</string>
     <string name="enabled_suffix">(Enabled)</string>
-    <string name="enabled_mount_rules_count">%d mount rules</string>
-    <string name="enabled_read_only_count">%d read only rules</string>
+    <string name="enabled_mount_rules_count">Mount rules: %d</string>
+    <string name="enabled_read_only_count">Read-only rules: %d</string>
     <string name="storage_redirect_title">STORAGE REDIRECT</string>
     <string name="mount_app_picker_title">Select App</string>
     <string name="storage_redirect_unsupported">The free version currently does not support Android %s</string>
@@ -289,10 +286,6 @@
     <string name="storage_redirect_list_unknown">Unknown state</string>
     <string name="storage_redirect_list_mount_exception">Mount exception</string>
 
-    <plurals name="uninstalled_package">
-        <item quantity="one">%s is uninstalled. Would you like to remove its settings now?</item>
-        <item quantity="other">%s are uninstalled. Would you like to remove their settings now?</item>
-    </plurals>
     <string name="storage_redirect_not_saved">Not saved</string>
     <string name="storage_redirect_policy_conflict">The policy changed elsewhere. Reload it before saving.</string>
     <string name="storage_redirect_policy_corrupt">The policy configuration is corrupted. Changes were not saved.</string>
@@ -301,11 +294,11 @@
     <string name="storage_redirect_associations_changed">Linked apps have changed. Review the affected apps before saving again.</string>
     <string name="storage_redirect_policy_write_failed">The policy could not be saved. Try again.</string>
     <string name="storage_redirect_status_header">STATUS</string>
-    <string name="storage_redirect_status_summary_prefix">The app is running. Its pid: %s.</string>
-    <string name="storage_redirect_status_summary_suffix_mounted">Mounted for all processes \uD83D\uDE0B</string>
+    <string name="storage_redirect_status_summary_prefix">Running. Process IDs: %s.\ </string>
+    <string name="storage_redirect_status_summary_suffix_mounted">Mounted for all processes.</string>
     <plurals name="storage_redirect_status_summary_suffix_not_mounted">
-        <item quantity="one">Affected by %1$s, the mount status in %2$s is abnormal \uD83E\uDD14\ </item>
-        <item quantity="other">Affected by %1$s, the mount status in %2$s are abnormal \uD83E\uDD14\ </item>
+        <item quantity="one">Mount issue for process %2$s: %1$s.\ </item>
+        <item quantity="other">Mount issue for processes %2$s: %1$s.\ </item>
     </plurals>
     <string name="storage_redirect_status_not_mounted_startup_unaware">start-up of the processes unaware</string>
     <string name="storage_redirect_status_not_mounted_dir_deleted">mounted filesystem (source) is deleted</string>
@@ -314,53 +307,52 @@
     <string name="storage_redirect_status_not_mounted_mount_failed">mount failed</string>
     <string name="storage_redirect_status_not_mounted_remount">remounting</string>
     <string name="storage_redirect_status_not_mounted_unmanaged">Outside mount management: %s.\ </string>
-    <string name="storage_redirect_status_summary_troubleshoot_mount_exception">You can refer to the instructions on the GitHub wiki to troubleshoot these mount exceptions.</string>
-    <string name="storage_redirect_confirm_media">You should NOT use storage redirect for this app. If you must try it, make sure you are well prepared to survive the "soft brick". For media storage management, you can consider using the Xposed module developed by us, which is open-source and free.</string>
-    <string name="storage_redirect_warn_system">This is a system app. Wrong mount rules can lead to disaster.</string>
-    <string name="storage_redirect_warn_no_storage_permissions">The app doesn\'t declare all files access permission. It can only write to standard dirs.</string>
-    <string name="storage_redirect_warn_shared_userid">The app shares uid %1$s with %2$s. It is recommended to allow the app to directly access the app-specific storage of the apps mentioned above, so as not to break the related functions of the app.</string>
-    <string name="storage_redirect_warn_shared_proc">The app shares process %1$s with %2$s. Their mount rules will be synchronized.</string>
+    <string name="storage_redirect_status_summary_troubleshoot_mount_exception">See the GitHub Wiki for help troubleshooting mount issues.</string>
+    <string name="storage_redirect_confirm_media">This app manages system media. Incorrect rules may hide photos and videos or disrupt the system.\n\nMake sure you can recover the system. Continue configuring rules?</string>
+    <string name="storage_redirect_warn_system">Incorrect mount rules may disrupt this system app.</string>
+    <string name="storage_redirect_warn_no_storage_permissions">This app has not requested access to all files. It may not be able to write to some folders.</string>
+    <string name="storage_redirect_warn_shared_userid">This app shares UID %1$s with %2$s. Saving read-only rules here also affects those apps.</string>
+    <string name="storage_redirect_warn_shared_proc">This app shares process %1$s with %2$s. Saving mount rules here also affects those apps.</string>
     <string name="storage_redirect_mount_header">MOUNT RULES</string>
-    <string name="storage_redirect_mount_summary">mount() attaches the filesystem specified
-        by source to the location specified by the pathname in target.</string>
-    <string name="storage_redirect_source_title">SOURCE</string>
-    <string name="storage_redirect_target_title">TARGET</string>
+    <string name="storage_redirect_mount_summary">The app accesses the target path but reads and writes files at the source. Preview the path mapping to see how rules interact.</string>
+    <string name="storage_redirect_source_title">Source (storage path)</string>
+    <string name="storage_redirect_target_title">Target (app path)</string>
     <string name="storage_redirect_read_only_header">READ ONLY</string>
     <string name="storage_redirect_read_only_summary">Restrict creating, modifying, renaming and deleting files and folders at these paths and in all subfolders. Reading still requires permission.</string>
-    <string name="storage_redirect_app_category_err">Illegal type, please check your mark file.</string>
+    <string name="storage_redirect_app_category_err">Invalid app category. Check the category file.</string>
     <string name="storage_redirect_app_category_hint">This app is marked as %1$s app.\n%2$s\n%3$s\nBy default, \"Autocomplete wizard according to file system record\" feature will take the above into account.</string>
     <string name="storage_redirect_app_category_default_repo_hint">\nPlease be informed that the default online repository may not always be correct. If necessary, you can correct errors or build your own repository.</string>
     <string name="storage_redirect_common_type">common</string>
-    <string name="storage_redirect_common_rationale">You can complete all edits by accepting recommended mount rules given when prompting apps to read and save media files.</string>
+    <string name="storage_redirect_common_rationale">When the app reads or saves media, review the suggested mount rules before adding them.</string>
     <string name="storage_redirect_download_type">download</string>
-    <string name="storage_redirect_download_rationale">You can try to fill in the download path you specified for the source in \"Change the file hierarchy seen by the app\", and fill in the following paths for the target:</string>
+    <string name="storage_redirect_download_rationale">In “Custom folder mappings”, use your download folder as the source and the following paths as targets:</string>
     <string name="storage_redirect_all_files_access_type">all files access</string>
-    <string name="storage_redirect_all_files_access_rationale">I am afraid you should not check the \"The app does not need to access all files in external storage\" option. You can try to fill in the following paths in \"Paths that can\'t access\":</string>
-    <string name="storage_redirect_dir_operation_recommendation">Would you like to run these recommended file operations?</string>
+    <string name="storage_redirect_all_files_access_rationale">Consider clearing “Restrict access to shared storage” and adding the following paths to “Inaccessible paths”:</string>
+    <string name="storage_redirect_dir_operation_recommendation">Also move or copy files when saving rules?</string>
     <string name="storage_redirect_move_dir">move %1$s → %2$s</string>
     <string name="storage_redirect_copy_dir">copy %1$s → %2$s</string>
-    <string name="storage_redirect_read_only_paths_inaccessible">Mount rule does not allow access to following paths set as read-only: \n%s\nThe app will not be able to access these paths. Are you sure you want to save?</string>
+    <string name="storage_redirect_read_only_paths_inaccessible">No paths map to the following read-only locations under the current rules.\n%s\nSave anyway?</string>
     <string name="storage_redirect_remount_instantly">The app is running. Would you like to remount to try to fix mount exceptions?</string>
     <string name="storage_redirect_forcestop_instantly">The app is running. Would you like to force stop to try to fix mount exceptions?</string>
     <string name="storage_redirect_no_mount_rules">No mount rules yet.</string>
-    <string name="storage_redirect_follow_wizard">Follow the wizard to create mount rules</string>
-    <string name="storage_redirect_manual">Manually create mount rules</string>
-    <string name="storage_redirect_question_header">What kind of rules do you want to create?</string>
-    <string name="storage_redirect_question_1">The app does not need to access all files in external storage</string>
-    <string name="storage_redirect_question_1_1">The app saves valuable data in shared storage</string>
-    <string name="storage_redirect_question_1_2">The app uses obb dir</string>
-    <string name="storage_redirect_question_2">Dirs that can directly access</string>
-    <string name="storage_redirect_question_3">Change the file hierarchy seen by the app</string>
-    <string name="storage_redirect_question_3_1">Source, target</string>
-    <string name="storage_redirect_question_4">Paths that can\'t access</string>
-    <string name="auto_complete_by_record">Autocomplete wizard according to file system record</string>
-    <string name="auto_complete_by_record_rationale_title">Autocomplete wizard based on %d records</string>
+    <string name="storage_redirect_follow_wizard">Use the wizard</string>
+    <string name="storage_redirect_manual">Create manually</string>
+    <string name="storage_redirect_question_header">Choose how to create rules</string>
+    <string name="storage_redirect_question_1">Restrict access to shared storage</string>
+    <string name="storage_redirect_question_1_1">Store files in an app-specific folder instead of the cache, which may be cleared</string>
+    <string name="storage_redirect_question_1_2">Allow access to the OBB folder</string>
+    <string name="storage_redirect_question_2">Folders with direct access</string>
+    <string name="storage_redirect_question_3">Custom folder mappings</string>
+    <string name="storage_redirect_question_3_1">Source (storage), target (app)</string>
+    <string name="storage_redirect_question_4">Inaccessible paths</string>
+    <string name="auto_complete_by_record">Fill from file records</string>
+    <string name="auto_complete_by_record_rationale_title">Wizard filled from file records (total: %d)</string>
     <string name="auto_complete_by_record_rationale_content_header">Autocomplete \"%s\" based on the following records</string>
-    <string name="submit">Submit</string>
-    <string name="storage_redirect_test">Test mount rules</string>
-    <string name="storage_redirect_test_result_mounted_path">When the app accesses this path, the actual path accessed is %s.</string>
-    <string name="storage_redirect_test_result_accessible_places">The app can access this path by accessing %s.</string>
-    <string name="storage_redirect_test_result_inaccessible">This path is not accessible for the app.</string>
+    <string name="submit">Generate rules</string>
+    <string name="storage_redirect_test">Preview path mapping</string>
+    <string name="storage_redirect_test_result_mounted_path">Estimated storage path: %s. No mount or file operation was performed.</string>
+    <string name="storage_redirect_test_result_accessible_places">Paths that map to this location under the current rules: %s.</string>
+    <string name="storage_redirect_test_result_inaccessible">No paths map to this location under the current rules.</string>
     <string name="storage_redirect_storage_permissions_header">STORAGE PERMISSIONS</string>
     <string name="storage_redirect_storage_permissions_read">Read external storage</string>
     <string name="storage_redirect_storage_permissions_write">Write external storage</string>
@@ -377,13 +369,13 @@
     <string name="filesystem_record_enable">Enable file system record</string>
     <string name="filesystem_record_database_too_large">The database file is too large. Loading it may cause the app to malfunction.</string>
     <string name="filesystem_record_database_load_anyway">Load anyway</string>
-    <string name="filesystem_record_prune_records">Prune records</string>
-    <string name="filesystem_record_database_size">%1$d records, database size %2$s.</string>
+    <string name="filesystem_record_prune_records">Clean up records</string>
+    <string name="filesystem_record_database_size">Records: %1$d. Database size: %2$s.</string>
     <string name="filesystem_record_clear">Delete all records</string>
-    <string name="filesystem_record_app_specific_storage">Delete app-specific storage records</string>
+    <string name="filesystem_record_app_specific_storage">Delete records for app-specific folders</string>
     <string name="filesystem_record_uninstalled_apps">Delete records of uninstalled apps</string>
-    <string name="filesystem_record_distinct">Delete duplicate old records</string>
-    <string name="filesystem_record_queried">Delete the currently queried records</string>
+    <string name="filesystem_record_distinct">Remove duplicate records</string>
+    <string name="filesystem_record_queried">Delete all records matching current filters</string>
     <string name="filesystem_record_load_all">Load all remaining records</string>
     <string name="filesystem_record_service_unavailable">Could not connect to the storage service. Check its status and try again.</string>
     <string name="filesystem_record_retry">Retry</string>

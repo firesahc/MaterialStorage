@@ -96,11 +96,7 @@ class FileSystemRecordAdapter(private val fragment: FileSystemRecordFragment) :
                                     arguments = bundleOf("packageName" to name)
                                 }.show(fragment.childFragmentManager, null)
                             } else {
-                                BehaviorSettings.set(Kind.RECORDING, name, false) {
-                                    fragment.view?.let {
-                                        Snackbar.make(it, R.string.behavior_saved, Snackbar.LENGTH_LONG).show()
-                                    }
-                                }
+                                BehaviorSettings.set(Kind.RECORDING, name, false)
                             }
                             true
                         }

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="storage_redirect_test_result_incomplete">Too many candidate paths. Access could not be verified.</string>
-    <string name="storage_redirect_test_result_partial">Only some paths were checked. The app can access this path via %s.</string>
+    <string name="storage_redirect_test_result_incomplete">Too many candidate paths to determine the mapping.</string>
+    <string name="storage_redirect_test_result_partial">Only some paths were checked. Matching paths: %s.</string>
     <string name="storage_redirect_read_only_paths_unverified">Too many candidate paths. Could not verify access to these read-only paths:\n%s</string>
 </resources>

@@ -1,8 +1,7 @@
 <resources>
-    <string name="behavior_query_failed">The filter changed or deletion could not be confirmed. Refresh and try again.</string>
-    <string name="behavior_write_failed">Unable to save record and prompt settings. Check the configuration and try again.</string>
-    <string name="behavior_pending">Saved. Waiting for the service to sync.</string>
-    <string name="behavior_synced">The service and media hook received the settings. Mount changes may still be pending.</string>
-    <string name="behavior_partial">The service applied the settings. The media hook has not confirmed them yet.</string>
-    <string name="behavior_limited">Record saving is controlled by the service. Some system monitoring may continue.</string>
+    <string name="behavior_write_failed">Could not save record and prompt settings. Check the settings and try again.</string>
+    <string name="behavior_pending">Settings saved. Waiting for the storage service to sync.</string>
+    <string name="behavior_synced">Settings synced. Some app mounts may still be updating.</string>
+    <string name="behavior_partial">The storage service applied the settings. Media compatibility sync is still unconfirmed.</string>
+    <string name="behavior_limited">Settings synced. Some system monitoring may continue.</string>
 </resources>
