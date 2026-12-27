@@ -1,0 +1,10 @@
+<resources>
+    <string name="service_setting_disconnected">无法连接存储服务，设置未更改。请检查服务状态后重试。</string>
+    <string name="record_config_failed">无法读取记录与提示设置，请重试。</string>
+    <string name="record_query_failed">暂时无法加载记录，请重试。</string>
+    <string name="record_page_failed">无法加载更多记录，请重新加载。</string>
+    <string name="record_empty">暂无文件操作记录</string>
+    <string name="record_no_results">未找到匹配的记录，请更换搜索词或检查筛选条件。</string>
+    <string name="record_filtered_empty">当前筛选条件下没有记录，请检查筛选条件。</string>
+    <string name="behavior_undo_changed">设置已变化，无法撤销。请检查隐藏名单。</string>
+</resources>

@@ -271,7 +271,7 @@ class AppListFragment : BaseServiceSettingsFragment() {
                     viewModel.loadApps()
                     val packages = ConfiguredPolicyStoreProvider.instance.srPackages
                     val msg = if (packages.isNotEmpty()) {
-                        requireContext().getString(R.string.toast_service_started_n_mounted, packages.size)
+                        requireContext().getString(R.string.toast_service_started_configured, packages.size)
                     } else {
                         requireContext().getString(R.string.toast_service_started_empty)
                     }

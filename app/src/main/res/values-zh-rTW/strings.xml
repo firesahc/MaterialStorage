@@ -235,8 +235,8 @@
     <string name="control_reconnect_scheduled">已排程重連</string>
     <string name="control_wake_scheduled">已排程喚醒</string>
     <string name="control_cooldown">冷卻中 %s</string>
-    <string name="toast_service_started_n_mounted">服務已啟動，%d 個應用已重新掛載</string>
-    <string name="toast_service_started_empty">服務已啟動，尚未設定任何應用</string>
+    <string name="toast_service_started_configured">服務已啟動，已為 %d 個應用程式設定重新導向。</string>
+    <string name="toast_service_started_empty">服務已啟動，尚未設定掛載規則。</string>
     <string name="toast_start_failed">啟動服務失敗</string>
     <string name="parent_directory">..</string>
 
@@ -296,7 +296,7 @@
     <string name="storage_redirect_source_title">來源</string>
     <string name="storage_redirect_target_title">目標</string>
     <string name="storage_redirect_read_only_header">只讀</string>
-    <string name="storage_redirect_read_only_summary">對於指定的路徑，應用不可以在該位置或其下一級創建文件夾或文件，可以打開文件。</string>
+    <string name="storage_redirect_read_only_summary">限制應用程式在指定路徑及所有子目錄中建立、修改、重新命名或刪除檔案和資料夾。讀取仍需相應權限。</string>
     <string name="storage_redirect_app_category_err">類型非法，請檢查您的標記文件。</string>
     <string name="storage_redirect_app_category_hint">此應用被標記為%1$s應用。\n%2$s\n%3$s\n默認設置下，根據文件系統記錄自動填寫功能會考慮上述事項。</string>
     <string name="storage_redirect_app_category_default_repo_hint">\n請注意，預設的在線庫並非總是正確的，如果有必要，您可以糾正錯誤或者自建倉庫。</string>
@@ -355,7 +355,7 @@
     <string name="filesystem_record_distinct">刪除重複的舊紀錄</string>
     <string name="filesystem_record_queried">刪除當前查詢出的紀錄</string>
     <string name="filesystem_record_load_all">載入剩餘全部記錄</string>
-    <string name="filesystem_record_service_unavailable">服務未執行，請先啟動服務後重試</string>
+    <string name="filesystem_record_service_unavailable">暫時無法連線至儲存服務，請確認服務狀態後再試。</string>
     <string name="filesystem_record_retry">重試</string>
     <string name="filesystem_record_flags_create">創建%1$s %2$s</string>
     <string name="filesystem_record_flags_open">打開%1$s %2$s</string>

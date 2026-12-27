@@ -78,6 +78,8 @@ object BehaviorSettings {
 
     private fun toast(message: Int) = Toast.makeText(app, message, Toast.LENGTH_LONG).show()
 
+    private class UndoConflict : IllegalStateException()
+
     private fun commit(
         transform: (BehaviorConfig) -> BehaviorConfig,
         success: () -> Unit = {},
@@ -92,7 +94,11 @@ object BehaviorSettings {
                     throw e
                 } catch (e: Exception) {
                     Log.e("BehaviorSettings", "Commit failed", e)
-                    toast(R.string.behavior_write_failed)
+                    toast(when {
+                        e is UndoConflict -> R.string.behavior_undo_changed
+                        initializing -> R.string.record_config_failed
+                        else -> R.string.behavior_write_failed
+                    })
                     return@launch
                 }
                 if (!initializing && previous.behaviorRevision != next.behaviorRevision) {
@@ -128,7 +134,7 @@ object BehaviorSettings {
     }
 
     fun undoHide(packageName: String, expected: BehaviorConfig) = commit({ config ->
-        check(current.value === expected && config == expected)
+        if (current.value !== expected || config != expected) throw UndoConflict()
         config.copy(hiddenRecordPackages = config.hiddenRecordPackages - packageName)
     })
 

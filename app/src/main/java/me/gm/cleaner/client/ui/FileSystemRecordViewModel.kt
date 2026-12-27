@@ -26,6 +26,7 @@ import me.gm.cleaner.client.BehaviorSettings
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.gm.cleaner.BuildConfig
+import me.gm.cleaner.R
 import me.gm.cleaner.client.CleanerClient
 import me.gm.cleaner.core.common.RuntimeFileUtils
 import me.gm.cleaner.core.config.ConfiguredPolicyStoreProvider
@@ -114,7 +115,8 @@ class FileSystemRecordViewModel(application: Application) :
                 if (BuildConfig.DEBUG) Log.w("CleanerTest", "Record page unavailable", e)
                 synchronized(this@FileSystemRecordViewModel) {
                     if (scope === queryScope) {
-                        publish(scope, FileSystemRecordState.Unavailable)
+                        val reason = if (opening) R.string.record_query_failed else R.string.record_page_failed
+                        publish(scope, FileSystemRecordState.Unavailable(reason))
                         cancelQuery()
                     }
                 }
@@ -222,20 +224,23 @@ class FileSystemRecordViewModel(application: Application) :
             val service = filter?.connection?.remote
             if (filter == null || service == null || filter.connection !== CleanerClient.connection) {
                 if (BuildConfig.DEBUG) Log.e("CleanerTest", "FileSystemRecord.reload: server not ready")
-                publish(this, FileSystemRecordState.Unavailable)
+                publish(this, FileSystemRecordState.Unavailable(R.string.filesystem_record_service_unavailable))
                 return@launchQueryTask
             }
 
             records = RecordListBuffer(scope) { publish(scope, FileSystemRecordState.Done(it, filter)) }
+            if (!BehaviorSettings.ready.value) {
+                publish(this, FileSystemRecordState.Unavailable(R.string.record_config_failed))
+                return@launchQueryTask
+            }
             val cursor = try {
-                check(BehaviorSettings.ready.value)
                 service.queryFilteredRecords(filter.hideSpecific, filter.text, filter.revision)
             } catch (e: Exception) {
                 if (BuildConfig.DEBUG) Log.e("CleanerTest", "FileSystemRecord.reload: query failed", e)
-                publish(this, FileSystemRecordState.Unavailable)
+                publish(this, FileSystemRecordState.Unavailable(R.string.record_query_failed))
                 return@launchQueryTask
             } ?: run {
-                publish(this, FileSystemRecordState.Unavailable)
+                publish(this, FileSystemRecordState.Unavailable(R.string.record_query_failed))
                 return@launchQueryTask
             }
             val t1 = SystemClock.elapsedRealtime()
@@ -301,7 +306,7 @@ class FileSystemRecordViewModel(application: Application) :
             CleanerClient.connections.collectLatest { connection ->
                 cancelQuery()
                 if (connection == null) {
-                    publish(this, FileSystemRecordState.Unavailable)
+                    publish(this, FileSystemRecordState.Unavailable(R.string.filesystem_record_service_unavailable))
                     return@collectLatest
                 }
                 val observer = FileChangeListener(this@FileSystemRecordViewModel, connection)
@@ -320,7 +325,7 @@ class FileSystemRecordViewModel(application: Application) :
                     throw e
                 } catch (e: Exception) {
                     Log.w("MC/Record", "Record observer unavailable", e)
-                    publish(this, FileSystemRecordState.Unavailable)
+                    publish(this, FileSystemRecordState.Unavailable(R.string.filesystem_record_service_unavailable))
                 } finally {
                     withContext(NonCancellable + Dispatchers.IO) {
                         runCatching { connection.remote.unregisterFileChangeObserver(observer) }
@@ -405,7 +410,7 @@ sealed class FileSystemRecordState {
     data object Disabled : FileSystemRecordState()
     data object DbTooLarge : FileSystemRecordState()
     data object Loading : FileSystemRecordState()
-    data object Unavailable : FileSystemRecordState()
+    data class Unavailable(@androidx.annotation.StringRes val message: Int) : FileSystemRecordState()
     data class LoadingMore(val progress: Int) : FileSystemRecordState()
     data class Done(val list: List<FileSystemRecordModel>, val filter: FileSystemRecordViewModel.Filter) : FileSystemRecordState()
 }

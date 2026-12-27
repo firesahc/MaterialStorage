@@ -235,8 +235,8 @@
     <string name="control_reconnect_scheduled">已调度重连</string>
     <string name="control_wake_scheduled">已调度唤醒</string>
     <string name="control_cooldown">冷却中 %s</string>
-    <string name="toast_service_started_n_mounted">服务已启动，%d 个应用已重新挂载</string>
-    <string name="toast_service_started_empty">服务已启动，尚未配置任何应用</string>
+    <string name="toast_service_started_configured">服务已启动，已为 %d 个应用配置重定向。</string>
+    <string name="toast_service_started_empty">服务已启动，尚未配置挂载规则。</string>
     <string name="toast_start_failed">启动服务失败</string>
     <string name="parent_directory">..</string>
 
@@ -296,7 +296,7 @@
     <string name="storage_redirect_source_title">来源</string>
     <string name="storage_redirect_target_title">目标</string>
     <string name="storage_redirect_read_only_header">只读</string>
-    <string name="storage_redirect_read_only_summary">对于指定的路径，应用不可以在该位置或其下一级创建文件夹或文件，可以打开文件。</string>
+    <string name="storage_redirect_read_only_summary">限制应用在指定路径及所有子目录中创建、修改、重命名或删除文件和文件夹。读取仍需相应权限。</string>
     <string name="storage_redirect_app_category_err">类型非法，请检查您的标记文件。</string>
     <string name="storage_redirect_app_category_hint">此应用被标记为%1$s应用。\n%2$s\n%3$s\n默认设置下，根据文件系统记录自动填写功能会考虑上述事项。</string>
     <string name="storage_redirect_app_category_default_repo_hint">\n请注意，默认的在线库并非总是正确的，如果有必要，您可以纠正错误或者自建仓库。</string>
@@ -355,7 +355,7 @@
     <string name="filesystem_record_distinct">删除重复的旧记录</string>
     <string name="filesystem_record_queried">删除当前查询出的记录</string>
     <string name="filesystem_record_load_all">加载剩余全部记录</string>
-    <string name="filesystem_record_service_unavailable">服务未运行，请先启动服务后重试</string>
+    <string name="filesystem_record_service_unavailable">暂时无法连接存储服务，请检查服务状态后重试。</string>
     <string name="filesystem_record_retry">重试</string>
     <string name="filesystem_record_flags_create">创建%1$s %2$s</string>
     <string name="filesystem_record_flags_open">打开%1$s %2$s</string>

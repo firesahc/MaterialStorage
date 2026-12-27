@@ -1,0 +1,10 @@
+<resources>
+    <string name="service_setting_disconnected">Could not connect to the storage service. Check its status and try again. The setting is unchanged.</string>
+    <string name="record_config_failed">Could not load record and prompt settings. Try again.</string>
+    <string name="record_query_failed">Could not load records. Try again.</string>
+    <string name="record_page_failed">Could not load more records. Reload the list.</string>
+    <string name="record_empty">No file operations recorded yet</string>
+    <string name="record_no_results">No matching records. Try another search or check your filters.</string>
+    <string name="record_filtered_empty">No records match the current filters. Check your filters.</string>
+    <string name="behavior_undo_changed">Settings changed. Cannot undo. Check the list of apps with hidden records.</string>
+</resources>

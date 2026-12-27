@@ -111,6 +111,7 @@ class ServiceStatusFormatterTest {
             ),
         )
         val status = OrchestratedRuntimeStatus(health = "HEALTHY", vfs = layer)
+        assertEquals("ready_no_rules", ServiceStatusFormatter.topSummary(fake, status, 0))
         assertEquals("healthy_summary · configured=43", ServiceStatusFormatter.topSummary(fake, status, 43))
         assertEquals(
             "configured=43 · failedPids=0 · totalFailures=32 · topError=MOUNT.SETNS.FAILED · attempts=133",

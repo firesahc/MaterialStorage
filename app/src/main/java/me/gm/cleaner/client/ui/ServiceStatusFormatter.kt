@@ -80,6 +80,7 @@ object ServiceStatusFormatter {
             "DEGRADED" -> s.get(R.string.service_status_summary_degraded)
             else -> s.get(R.string.service_status_summary_unavailable)
         }
+        if (configured == 0 && status.health == "HEALTHY") return base
         return "$base · ${vfsSummary(s, status.vfs, configured, includeHistory = false)}"
     }
 

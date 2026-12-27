@@ -1,0 +1,10 @@
+<resources>
+    <string name="service_setting_disconnected">無法連線至儲存服務，設定未變更。請確認服務狀態後再試。</string>
+    <string name="record_config_failed">無法讀取記錄與提示設定，請再試一次。</string>
+    <string name="record_query_failed">暫時無法載入記錄，請再試一次。</string>
+    <string name="record_page_failed">無法載入更多記錄，請重新載入。</string>
+    <string name="record_empty">尚無檔案操作記錄</string>
+    <string name="record_no_results">找不到相符的記錄，請更換搜尋字詞或檢查篩選條件。</string>
+    <string name="record_filtered_empty">目前的篩選條件下沒有記錄，請檢查篩選條件。</string>
+    <string name="behavior_undo_changed">設定已變更，無法復原。請檢查隱藏清單。</string>
+</resources>

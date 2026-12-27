@@ -360,7 +360,7 @@ class MoreOptionsFragment : BaseSettingsFragment() {
             override fun onPreferenceChange(preference: Preference, newValue: Any?): Boolean =
                 if (!CleanerClient.pingBinder()) {
                     ConfirmationDialog
-                        .newInstance(getString(R.string.no_root_access))
+                        .newInstance(getString(R.string.service_setting_disconnected))
                         .show(childFragmentManager, null)
                     false
                 } else {
@@ -490,7 +490,7 @@ class MoreOptionsFragment : BaseSettingsFragment() {
             override fun onPreferenceChange(preference: Preference, newValue: Any?): Boolean =
                 if (!CleanerClient.pingBinder()) {
                     ConfirmationDialog
-                        .newInstance(getString(R.string.no_root_access))
+                        .newInstance(getString(R.string.service_setting_disconnected))
                         .show(childFragmentManager, null)
                     false
                 } else {

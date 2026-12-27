@@ -262,8 +262,8 @@
     <string name="control_reconnect_scheduled">Reconnect scheduled</string>
     <string name="control_wake_scheduled">Wake scheduled</string>
     <string name="control_cooldown">Cooldown %s</string>
-    <string name="toast_service_started_n_mounted">Service started, %d apps remounted</string>
-    <string name="toast_service_started_empty">Service started, no apps configured</string>
+    <string name="toast_service_started_configured">Service started. Apps configured for redirection: %d.</string>
+    <string name="toast_service_started_empty">Service started. No mount rules configured.</string>
     <string name="toast_start_failed">Failed to start service</string>
     <string name="parent_directory">..</string>
 
@@ -326,7 +326,7 @@
     <string name="storage_redirect_source_title">SOURCE</string>
     <string name="storage_redirect_target_title">TARGET</string>
     <string name="storage_redirect_read_only_header">READ ONLY</string>
-    <string name="storage_redirect_read_only_summary">For the specified paths, the app cannot create directories or files at this location or its lower level, but can open files.</string>
+    <string name="storage_redirect_read_only_summary">Restrict creating, modifying, renaming and deleting files and folders at these paths and in all subfolders. Reading still requires permission.</string>
     <string name="storage_redirect_app_category_err">Illegal type, please check your mark file.</string>
     <string name="storage_redirect_app_category_hint">This app is marked as %1$s app.\n%2$s\n%3$s\nBy default, \"Autocomplete wizard according to file system record\" feature will take the above into account.</string>
     <string name="storage_redirect_app_category_default_repo_hint">\nPlease be informed that the default online repository may not always be correct. If necessary, you can correct errors or build your own repository.</string>
@@ -385,7 +385,7 @@
     <string name="filesystem_record_distinct">Delete duplicate old records</string>
     <string name="filesystem_record_queried">Delete the currently queried records</string>
     <string name="filesystem_record_load_all">Load all remaining records</string>
-    <string name="filesystem_record_service_unavailable">The service is not running. Start it first, then retry.</string>
+    <string name="filesystem_record_service_unavailable">Could not connect to the storage service. Check its status and try again.</string>
     <string name="filesystem_record_retry">Retry</string>
     <string name="filesystem_record_flags_create">create %1$s %2$s</string>
     <string name="filesystem_record_flags_open">open %1$s %2$s</string>

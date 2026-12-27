@@ -55,6 +55,10 @@ class FileSystemRecordFragment : BaseServiceSettingsFragment() {
         list.fitsSystemWindowInsets(savedInstanceState == null)
 
         viewModel.fileSystemRecordLiveData.observe(viewLifecycleOwner) { record ->
+            binding.button.isVisible = record !is FileSystemRecordState.Done
+            if (record is FileSystemRecordState.Unavailable || record is FileSystemRecordState.Loading) {
+                adapters.removeAdapter(loadingMoreAdapter)
+            }
             when (record) {
                 is FileSystemRecordState.Disabled -> {
                     binding.progress.hide()
@@ -97,7 +101,7 @@ class FileSystemRecordFragment : BaseServiceSettingsFragment() {
                 is FileSystemRecordState.Unavailable -> {
                     binding.progress.hide()
                     binding.warningContainer.isVisible = true
-                    binding.warning.setText(R.string.filesystem_record_service_unavailable)
+                    binding.warning.setText(record.message)
                     binding.button.setText(R.string.filesystem_record_retry)
                     binding.button.setOnClickListener {
                         viewModel.retryLoading()
@@ -114,6 +118,15 @@ class FileSystemRecordFragment : BaseServiceSettingsFragment() {
                 }
 
                 is FileSystemRecordState.Done -> {
+                    binding.warningContainer.isVisible = record.list.isEmpty()
+                    if (record.list.isEmpty()) {
+                        binding.warning.setText(when {
+                            record.filter.text.isNotEmpty() -> R.string.record_no_results
+                            record.filter.hideSpecific || viewModel.checkedFilterApps.isNotEmpty() ->
+                                R.string.record_filtered_empty
+                            else -> R.string.record_empty
+                        })
+                    }
                     binding.progress.hide()
                     if (record.list.size - fileSystemRecordAdapter.currentList.size > 5 * LOAD_SIZE) {
                         fileSystemRecordAdapter.setCurrentList(record.list) {
