@@ -1,0 +1,3 @@
+<resources>
+    <string name="filesystem_record_prune_uninstalled_failed">無法清理已解除安裝應用程式的記錄。請確認服務狀態後再試。</string>
+</resources>

@@ -119,11 +119,11 @@
     <string name="import_title">Import</string>
     <string name="edit_mount_rules_template_key" translatable="false">edit_mount_rules_template</string>
     <string name="edit_mount_rules_template_title">Edit mount rules template</string>
-    <string name="apply_mount_rules_template_to_key">apply_mount_rules_template_to</string>
+    <string name="apply_mount_rules_template_to_key" translatable="false">apply_mount_rules_template_to</string>
     <string name="apply_mount_rules_template_to_title">Apply mount rules template to…</string>
     <string name="edit_read_only_template_key" translatable="false">edit_read_only_template</string>
     <string name="edit_read_only_template_title">Edit read only template</string>
-    <string name="apply_read_only_template_to_key">apply_read_only_template_to</string>
+    <string name="apply_read_only_template_to_key" translatable="false">apply_read_only_template_to</string>
     <string name="add_read_only_template">Add the read-only template to this app</string>
     <string name="apply_read_only_template_to_title">Apply read only template to…</string>
     <string name="apply_template_on_package_added_key" translatable="false">apply_template_on_package_added</string>
