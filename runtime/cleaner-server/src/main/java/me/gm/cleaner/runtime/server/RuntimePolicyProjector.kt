@@ -108,6 +108,9 @@ object RuntimePolicyProjector {
                 suppressedPromptPackages = behavior?.suppressedPromptPackages.orEmpty(),
                 behaviorRevision = behavior?.behaviorRevision.orEmpty(),
                 behaviorTrusted = behavior != null,
+                externalRecordingMode = behavior?.externalRecordingMode ?: "full",
+                externalRecordingPackages = behavior?.externalRecordingPackages.orEmpty(),
+                redirectUsers = rules.mapValues { it.value.keys },
                 recordSharedStorage = if (preferencesReady) ServicePreferences.recordSharedStorage else false,
                 recordExternalAppSpecificStorage = if (preferencesReady) {
                     ServicePreferences.recordExternalAppSpecificStorage
@@ -139,6 +142,8 @@ object RuntimePolicyProjector {
             behavior = old.copy(
                 behaviorRevision = config.behaviorRevision,
                 behaviorTrusted = true,
+                externalRecordingMode = config.externalRecordingMode ?: "full",
+                externalRecordingPackages = config.externalRecordingPackages,
                 recordingExcludedPackages = config.recordingExcludedPackages,
                 suppressedPromptPackages = config.suppressedPromptPackages,
             ),

@@ -116,8 +116,12 @@ public final class QuerySessionCache {
             if (entries == null || entries.isEmpty()) {
                 return false;
             }
-            final var policy = HookPolicyCache.INSTANCE.queryPolicy(packageName);
-            if (policy == null || !policy.getRecord()) return false;
+            final var policy = HookPolicyCache.INSTANCE.queryPolicy(packageName, uid);
+            if (policy == null || !policy.getRecord()) {
+                entries.removeIf(entry -> entry.packageName.equals(packageName));
+                if (entries.isEmpty()) SESSIONS_BY_UID.remove(uid);
+                return false;
+            }
             final var iterator = entries.iterator();
             while (iterator.hasNext()) {
                 final var entry = iterator.next();

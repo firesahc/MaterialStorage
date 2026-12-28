@@ -122,7 +122,7 @@ internal class RecoveredStart(
             policy: RedirectPolicySnapshot = VfsRuntimePolicy.currentPolicy(),
             fuseBpf: Boolean = VfsRuntimePolicy.isFuseBpfEnabled(),
         ): Boolean {
-            if (!fuseBpf && policy.behavior.shouldRecordExternal(pkg)) return true
+            if (!fuseBpf && policy.behavior.shouldRecordExternal(pkg, user)) return true
             return VfsRuntimePolicy.getMountPlan(pkg, user, policy)?.isEmpty() == false
         }
 

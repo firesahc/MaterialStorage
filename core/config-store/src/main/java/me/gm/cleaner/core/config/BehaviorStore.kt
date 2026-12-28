@@ -1,5 +1,6 @@
 package me.gm.cleaner.core.config
 
+import me.gm.cleaner.core.storage.redirect.domain.RuntimeBehaviorPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -11,10 +12,26 @@ data class BehaviorConfig(
     val recordingExcludedPackages: Set<String> = emptySet(),
     val suppressedPromptPackages: Set<String> = emptySet(),
     val migrationPending: Boolean = false,
+    /** null 代表尚未选择，已启用的旧配置保持完整范围。 */
+    val externalRecordingMode: String? = null,
+    val externalRecordingPackages: Set<String> = emptySet(),
 ) {
     // 内容版本只包含对应消费者需要的字段。迁移提示的确认不触发运行时刷新。
     val displayRevision by lazy { revision(hiddenRecordPackages) }
-    val behaviorRevision by lazy { revision(recordingExcludedPackages, suppressedPromptPackages) }
+    val behaviorRevision by lazy {
+        revision(recordingExcludedPackages, suppressedPromptPackages,
+            setOf(externalRecordingMode.orEmpty()), externalRecordingPackages)
+    }
+
+    init {
+        require(if (externalRecordingMode == null) externalRecordingPackages.isEmpty()
+                else RuntimeBehaviorPolicy.validMode(externalRecordingMode))
+        require(externalRecordingPackages.all { name ->
+            name.isNotEmpty() && name.split('.').all { part ->
+                part.isNotEmpty() && part.all { it.isLetterOrDigit() || it == '_' }
+            }
+        })
+    }
 
     private fun revision(vararg sets: Set<String>): String {
         val bytes = sets.joinToString("\u0000") { it.sorted().joinToString("\n") }.toByteArray()
@@ -48,11 +65,14 @@ class BehaviorStore(private val dir: File) {
             val array = json.getJSONArray(key)
             return checked(List(array.length()) { array.get(it) as String })
         }
+        val scoped = json.has("externalRecordingMode") || json.has("externalRecordingPackages")
         return BehaviorConfig(
             packages("hiddenRecordPackages"),
             packages("recordingExcludedPackages"),
             packages("suppressedPromptPackages"),
             json.get("migrationPending") as Boolean,
+            if (scoped) json.get("externalRecordingMode") as String else null,
+            if (scoped) packages("externalRecordingPackages") else emptySet(),
         )
     }
 
@@ -67,6 +87,10 @@ class BehaviorStore(private val dir: File) {
             .put("recordingExcludedPackages", JSONArray(checked(next.recordingExcludedPackages).sorted()))
             .put("suppressedPromptPackages", JSONArray(checked(next.suppressedPromptPackages).sorted()))
             .put("migrationPending", next.migrationPending)
+        next.externalRecordingMode?.let {
+            json.put("externalRecordingMode", it)
+                .put("externalRecordingPackages", JSONArray(next.externalRecordingPackages.sorted()))
+        }
         writeUtf8Atomically(target, json.toString())
         return read().also { check(it == next) }
     }

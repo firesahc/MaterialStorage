@@ -24,7 +24,7 @@ class RuntimePolicyProjectorTest {
         assertEquals("r", next.redirectRevision)
         assertEquals("ro", next.readOnlyRevision)
         assertEquals(false, next.behavior.shouldRecordShared("a"))
-        assertEquals(true, next.behavior.shouldRecordExternal("b"))
+        assertEquals(true, next.behavior.shouldRecordExternal("b", 0))
         assertEquals(false, next.behavior.shouldShowPrompt("b"))
         org.junit.Assert.assertSame(next, RuntimePolicyProjector.projectBehavior(
             next, config.copy(hiddenRecordPackages = setOf("x")),
@@ -72,5 +72,20 @@ class RuntimePolicyProjectorTest {
             ),
             userIds = emptyList(),
         )
+    }
+
+    @Test fun behaviorOnlyRefreshSwitchesModeAndPreservesRuleIndex() {
+        val initial = me.gm.cleaner.core.storage.redirect.domain.RedirectPolicySnapshot(
+            behavior = me.gm.cleaner.core.storage.redirect.domain.RuntimeBehaviorPolicy(
+                recordSharedStorage = true, recordExternalAppSpecificStorage = true,
+                redirectUsers = mapOf("a" to setOf(999))))
+        val config = me.gm.cleaner.core.config.BehaviorConfig(externalRecordingMode = "balanced")
+        val balanced = RuntimePolicyProjector.projectBehavior(initial, config)
+        assertEquals(true, balanced.behavior.shouldRecordExternal("a", 999))
+        assertEquals(false, balanced.behavior.shouldRecordExternal("a", 0))
+        val custom = RuntimePolicyProjector.projectBehavior(balanced, config.copy(
+            externalRecordingMode = "custom", externalRecordingPackages = setOf("b")))
+        assertEquals(false, custom.behavior.shouldRecordExternal("a", 999))
+        assertEquals(true, custom.behavior.shouldRecordExternal("b", 0))
     }
 }

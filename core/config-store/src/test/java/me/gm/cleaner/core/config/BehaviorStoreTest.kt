@@ -130,4 +130,22 @@ class BehaviorStoreTest {
         assertEquals("keep", target.resolve("obstacle").readText())
         assertTrue(folder.root.listFiles()!!.none { it.extension == "tmp" })
     }
+
+    @Test fun modeAndSelectionRoundTripAndPartialFieldsAreRejected() {
+        val legacy = store.update { it }
+        val custom = store.update { it.copy(externalRecordingMode = "custom",
+            externalRecordingPackages = setOf("a.b", "c.d")) }
+        assertEquals(custom, BehaviorStore(folder.root).read())
+        assertNotEquals(custom.behaviorRevision, legacy.behaviorRevision)
+        assertNotEquals(custom.behaviorRevision, custom.copy(externalRecordingMode = "full").behaviorRevision)
+        assertNotEquals(custom.behaviorRevision, custom.copy(externalRecordingPackages = emptySet()).behaviorRevision)
+        assertEquals(custom.displayRevision, legacy.displayRevision)
+        val good = target.readText()
+        for (key in listOf("externalRecordingPackages", "externalRecordingMode")) {
+            target.writeText(JSONObject(good).apply { remove(key) }.toString())
+            assertTrue(runCatching { store.read() }.isFailure)
+        }
+        target.writeText(JSONObject(good).put("externalRecordingMode", "unknown").toString())
+        assertTrue(runCatching { store.read() }.isFailure)
+    }
 }

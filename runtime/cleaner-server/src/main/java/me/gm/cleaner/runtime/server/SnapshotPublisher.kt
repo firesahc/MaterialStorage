@@ -268,6 +268,8 @@ object SnapshotPublisher {
 
         val behavior = snapshot.behavior
         root.put("behaviorTrusted", behavior.behaviorTrusted)
+        root.put("externalRecordingMode", behavior.externalRecordingMode)
+        root.put("externalRecordingPackages", JSONArray(behavior.externalRecordingPackages.sorted()))
         root.put("behaviorRevision", behavior.behaviorRevision)
         root.put("recordingExcludedPackages", JSONArray(behavior.recordingExcludedPackages.toList() as Collection<*>))
         root.put("suppressedPromptPackages", JSONArray(behavior.suppressedPromptPackages.toList() as Collection<*>))

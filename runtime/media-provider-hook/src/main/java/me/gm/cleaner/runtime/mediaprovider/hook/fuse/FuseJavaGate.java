@@ -617,7 +617,7 @@ public class FuseJavaGate {
 
     void dispatchFileSystemEvent(final String packageName, final String path, final int flags,
                                  final String methodName, final int uid) {
-        final var generation = HookPolicyCache.INSTANCE.recordingGeneration(packageName, uid);
+        final var generation = HookPolicyCache.INSTANCE.recordingGeneration(packageName, uid, path);
         if (generation == null) return;
         // 正常路径由 Binder 确认入队，断线时由桥接层有界暂存。
         // 仅使用 DataBus 路径——不再通过 Binder 同步调用 onFileSystemEvent。

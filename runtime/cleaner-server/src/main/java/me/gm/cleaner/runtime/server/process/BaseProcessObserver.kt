@@ -52,7 +52,7 @@ abstract class BaseProcessObserver : BaseObserver() {
             if (info.uid.isIsolatedUid() || !isMounterActiveForUid(info.uid)) continue
             val packages = info.pkgList ?: continue
             val redirect = packages.any { it in redirects }
-            if (!redirect && (!change.affects(packages) || mediaProvider in packages ||
+            if (!redirect && (!change.affects(packages, info.uid.toUserId()) || mediaProvider in packages ||
                     info.pid == android.os.Process.myPid() || info.processName == "system" ||
                     info.processName == "system_server" || packages.isEmpty())) continue
             if (!redirect && info.uid.toAppId() < AID_APP_START &&
@@ -72,18 +72,25 @@ abstract class BaseProcessObserver : BaseObserver() {
         val sample = ProcessSample.read(pid, uid)
         if (sample !is ProcessSample.Live) return sample == ProcessSample.Excluded
         val user = uid.toUserId()
-        val expected = if (info.pkgList.any(change.after::shouldRecordExternal)) RecordingView.FUSE
+        val expected = if (change.needsRecording(info.pkgList, user)) RecordingView.FUSE
                        else RecordingView.DIRECT
         val before = RecordingView.read(pid, user)
-        if (!redirect && before == expected) return sample.stillCurrent(ProcessSample.read(pid, uid))
+        if (!redirect && (before == expected || before == RecordingView.SYSTEM_FUSE)) {
+            return sample.stillCurrent(ProcessSample.read(pid, uid))
+        }
         // 不对无法识别的专属目录视图执行盲目重挂。配置的规则仍由既有事务处理。
         if (!redirect && before == RecordingView.UNKNOWN) return false
+        // AMS 的 pkgList 还可能包含宿主加载的其他包。只有 UID 所属包可授权记录挂载。
+        if (!redirect) {
+            val owners = SystemService.getPackagesForUidNoThrow(uid)
+            if (owners.isEmpty() || info.pkgList.any { it !in owners }) return false
+        }
         if (!isMounterActiveForUid(uid) || VfsRuntimePolicy.recordingChange() !== change) return false
         val success = mounter.reconcileOne(info, sample.key)
         val after = RecordingView.read(pid, user)
         val current = ProcessSample.read(pid, uid)
         return current.invalidates(sample.key) ||
-                (success && current == sample && after == expected)
+                (success && current == sample && (after == expected || after == RecordingView.SYSTEM_FUSE))
     }
 
     fun remountForPackages(packageNames: Array<String>) {

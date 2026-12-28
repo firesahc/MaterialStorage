@@ -8,6 +8,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import me.gm.cleaner.core.config.ServicePreferences
 import me.gm.cleaner.core.common.RuntimeFileUtils
+import me.gm.cleaner.core.common.RuntimeFileUtils.toUserId
+import me.gm.cleaner.core.storage.redirect.domain.RecordingPath
 import me.gm.cleaner.runtime.server.VfsRuntimePolicy
 import me.gm.cleaner.runtime.server.record.FileSystemRecord.Companion.create
 import me.gm.cleaner.runtime.server.record.FileSystemRecordDao
@@ -90,28 +92,19 @@ class FileSystemObserver(private val server: CleanerServer) : BaseObserver() {
         dao = database.fileSystemRecordDao()
     }
 
-    private fun isAppSpecificStorage(packageName: String, path: String): Boolean =
-        RuntimeFileUtils.startsWith(
-            RuntimeFileUtils.buildExternalStorageAppDataDirs(packageName),
-            RuntimeFileUtils.getPathAsUser(path, 0)
-        )
-
     private fun onVerifiedEvent(
-        timeMillis: Long, packageName: String, path: String, flags: Int
+        timeMillis: Long, packageName: String, path: String, flags: Int, uid: Int, parent: String,
     ) {
-        val isAppSpecificStorage = isAppSpecificStorage(packageName, path)
-        recordEvent(timeMillis, packageName, path, flags, isAppSpecificStorage)
-    }
-
-    private fun recordEvent(
-        timeMillis: Long, packageName: String, path: String, flags: Int,
-        isAppSpecificStorage: Boolean
-    ) {
+        val user = if (uid >= 0) uid.toUserId() else -1
+        val kind = RecordingPath.classify(packageName, user, path, parent)
+        if (kind == RecordingPath.INVALID) return
+        val isAppSpecificStorage = kind == RecordingPath.OWN_DATA
         // 与 refreshPolicy 的提交互斥，Binder 回调在锁外执行。
         synchronized(VfsRuntimePolicy) {
             val policy = VfsRuntimePolicy.currentPolicy().behavior
             if (!policy.behaviorTrusted) throw BehaviorUnavailable()
             if (!policy.shouldRecordShared(packageName)) return
+            if (isAppSpecificStorage && !policy.shouldRecordExternal(packageName, user)) return
             val record = create(timeMillis, packageName, path, flags, isAppSpecificStorage)
             if (policy.upsertRecords) dao.upsert(record) else dao.insert(record)
         }
@@ -122,13 +115,13 @@ class FileSystemObserver(private val server: CleanerServer) : BaseObserver() {
 
     internal class BehaviorUnavailable : IllegalStateException()
 
-    fun onEvent(timeMillis: Long, packageName: String, path: String, flags: Int) {
+    fun onEvent(timeMillis: Long, packageName: String, path: String, flags: Int, uid: Int) {
         val policy = VfsRuntimePolicy.currentPolicy().behavior
         if (!policy.behaviorTrusted) throw BehaviorUnavailable()
         if (!policy.shouldRecordShared(packageName)) return
         val parent = RuntimeFileUtils.externalStorageDirParent
         dispatchSharedEvent(path, { RuntimeFileUtils.childOf(parent, it) }) { verified ->
-            onVerifiedEvent(timeMillis, packageName, verified, flags)
+            onVerifiedEvent(timeMillis, packageName, verified, flags, uid, parent)
         }
     }
 

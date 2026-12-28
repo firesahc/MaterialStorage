@@ -47,12 +47,13 @@ class VfsLayerController {
     }
 
     fun onStorageMounted(vol: VolumeInfo, isPrimary: Boolean, isJustMounted: Boolean) {
+        val mountUserId = StorageEventListenerDelegate.getMountUserId(vol)
+        if (mountUserId < 0 || (!isJustMounted && vol.state != VolumeInfo.STATE_MOUNTED)) return
         if (isPrimary) {
             RuntimeFileUtils.setExternalStorageDir(File(vol.path, "0"))
         }
         val observer = ObserverManager.getObserver(BaseProcessObserver::class.java)
         if (observer != null) {
-            val mountUserId = StorageEventListenerDelegate.getMountUserId(vol)
             observer.mountedStorage.add(mountUserId)
             if (isJustMounted) {
                 if (isPrimary) {
@@ -62,6 +63,14 @@ class VfsLayerController {
                 }
             } else if (isPrimary) {
                 observer.recordAll()
+            }
+            val capabilities = VfsRuntimePolicy.currentCapabilities()
+            if (capabilities.fuseAvailable && !capabilities.isFuseBpfEnabled) {
+                // 由原有后台重试队列复核存量进程，不能在存储回调线程逐个操作挂载。
+                VfsRuntimePolicy.currentPolicy()
+                VfsRuntimePolicy.recheckRecordingUser(mountUserId)
+                retryAfter = 0L
+                retryRecording()
             }
         }
         if (isPrimary && observer != null && observer.isFuseBpfEnabled()) {
@@ -88,7 +97,7 @@ class VfsLayerController {
             try {
                 synchronized(this) {
                     if (android.os.SystemClock.elapsedRealtime() >= retryAfter &&
-                        lastAttempt === VfsRuntimePolicy.recordingChange()) {
+                        VfsRuntimePolicy.recordingChange() != null) {
                         reconcileRecording(emptySet())
                     }
                 }
@@ -123,7 +132,10 @@ class VfsLayerController {
         if (change != null) VfsRuntimePolicy.acknowledgeRecording(change)
         retryAfter = Long.MAX_VALUE
         lastAttempt = null
-        return VfsRuntimePolicy.recordingChange() == null
+        // 挂卷回调可能与上一轮复核并发，不能覆盖新任务的唤醒时间。
+        if (VfsRuntimePolicy.recordingChange() == null) return true
+        retryAfter = 0L
+        return false
     }
 
     fun remount(packageNames: Array<String>) {
@@ -292,6 +304,7 @@ class VfsLayerController {
                 },
                 metrics = mapOf(
                     "started" to "true",
+                    "recordingMountPending" to (VfsRuntimePolicy.recordingChange() != null).toString(),
                     "configuredPackages" to VfsRuntimePolicy
                         .getStorageRedirectPackages()
                         .size

@@ -5,7 +5,7 @@ import java.io.IOException
 
 /** 只接受同一用户、同一设备的两条可见路径。重叠位置依父子 ID 判断，不能按行数判断。 */
 internal enum class RecordingView {
-    DIRECT, FUSE, UNKNOWN;
+    DIRECT, FUSE, SYSTEM_FUSE, UNKNOWN;
 
     companion object {
         private data class Node(val id: String, val parent: String, val device: String,
@@ -50,7 +50,16 @@ internal enum class RecordingView {
                 }
                 Triple(kind, current.device, resolved)
             }
-            return if (views[0] == views[1]) views[0].first else UNKNOWN
+            if (views[0] != views[1]) return UNKNOWN
+            if (views[0].first != FUSE) return views[0].first
+            // 系统本来就没有直挂时，不应为“恢复直挂”反复重建整个命名空间。
+            val source = nodes.values.filter { it.target == targets.first() }
+            if (source.isEmpty()) return SYSTEM_FUSE
+            val lower = source.singleOrNull { it.type in setOf("ext4", "f2fs") } ?: return UNKNOWN
+            val upper = source.singleOrNull { it.type == "fuse" } ?: return UNKNOWN
+            val volume = nodes.values.singleOrNull { it.target == "/mnt/user/$user/emulated" && it.type == "fuse" }
+            return if (source.size == 2 && upper.parent == lower.id && upper.device == volume?.device &&
+                (lower.root == suffix || lower.root == "/media$suffix")) FUSE else UNKNOWN
         }
     }
 }

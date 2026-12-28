@@ -44,7 +44,9 @@ public class StoragePolicyChangeCoordinator {
                 revision, snapshot.getPublisherEpoch(), snapshot.getGeneration())) {
             return FileSystemRecordContract.SERVER_APPLIED;
         }
-        return runtime.isFuseBpfEnabled() && !snapshot.getBehavior().getRecordingExcludedPackages().isEmpty()
+        final var behavior = snapshot.getBehavior();
+        return runtime.isFuseBpfEnabled() && behavior.getRecordExternalAppSpecificStorage() &&
+                (!"full".equals(behavior.getExternalRecordingMode()) || !behavior.getRecordingExcludedPackages().isEmpty())
                 ? FileSystemRecordContract.PLATFORM_LIMITED : FileSystemRecordContract.HOOK_CONFIRMED;
     }
 

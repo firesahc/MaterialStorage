@@ -19,7 +19,7 @@ class RuntimeBehaviorPolicyTest {
                 recordExternalAppSpecificStorage = external,
             )
             assertEquals(shared && recording, policy.shouldRecordShared("p"))
-            assertEquals(external && recording, policy.shouldRecordExternal("p"))
+            assertEquals(external && recording, policy.shouldRecordExternal("p", 0))
             assertEquals(prompt, policy.shouldShowPrompt("p"))
             assertEquals(shared, policy.shouldRecordShared("another"))
             assertFalse(policy.copy(behaviorTrusted = false).shouldRecordShared("another"))
@@ -33,8 +33,8 @@ class RuntimeBehaviorPolicyTest {
             recordingExcludedPackages = setOf("blocked"),
             recordExternalAppSpecificStorage = true,
         )
-        assertTrue(policy.shouldRecordExternal("allowed"))
-        assertFalse(policy.shouldRecordExternal("blocked"))
+        assertTrue(policy.shouldRecordExternal("allowed", 0))
+        assertFalse(policy.shouldRecordExternal("blocked", 0))
     }
 
     @Test
@@ -43,7 +43,7 @@ class RuntimeBehaviorPolicyTest {
             recordingExcludedPackages = emptySet(),
             recordExternalAppSpecificStorage = false,
         )
-        assertFalse(policy.shouldRecordExternal("any"))
+        assertFalse(policy.shouldRecordExternal("any", 0))
     }
 
     @Test
@@ -62,7 +62,24 @@ class RuntimeBehaviorPolicyTest {
         assertTrue(snapshot.behavior.recordExternalAppSpecificStorage)
         assertTrue(snapshot.behavior.aggressivelyPromptForReadingMediaFiles)
         assertFalse(snapshot.behavior.upsertRecords)
-        assertTrue(snapshot.behavior.shouldRecordExternal("allowed"))
-        assertFalse(snapshot.behavior.shouldRecordExternal("blocked"))
+        assertTrue(snapshot.behavior.shouldRecordExternal("allowed", 0))
+        assertFalse(snapshot.behavior.shouldRecordExternal("blocked", 0))
+    }
+
+    @Test fun modeScopeUsesUserAndExclusionBeforeSelection() {
+        val balanced = RuntimeBehaviorPolicy(recordSharedStorage = true,
+            recordExternalAppSpecificStorage = true, externalRecordingMode = "balanced",
+            redirectUsers = mapOf("p" to setOf(999)))
+        assertFalse(balanced.shouldRecordExternal("p", 0))
+        assertTrue(balanced.shouldRecordExternal("p", 999))
+        assertTrue(balanced.shouldRecordShared("p"))
+        val custom = balanced.copy(externalRecordingMode = "custom")
+        assertFalse(custom.shouldRecordExternal("p", 999))
+        val selected = custom.copy(externalRecordingPackages = setOf("p"))
+        assertTrue(selected.shouldRecordExternal("p", 0))
+        assertFalse(selected.shouldRecordExternal("p", -1))
+        assertFalse(selected.copy(recordingExcludedPackages = setOf("p")).shouldRecordExternal("p", 0))
+        assertFalse(selected.copy(behaviorTrusted = false).shouldRecordExternal("p", 0))
+        assertFalse(selected.copy(externalRecordingMode = "invalid").shouldRecordExternal("p", 0))
     }
 }

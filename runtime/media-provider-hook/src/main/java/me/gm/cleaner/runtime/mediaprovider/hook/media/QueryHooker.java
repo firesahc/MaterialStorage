@@ -79,9 +79,10 @@ public class QueryHooker extends AbstractGuardedHook {
         }
 
         // 首次查询即能创建会话。整个查询沿用同一份规则、名单和偏好。
-        final var policy = HookPolicyCache.INSTANCE.queryPolicy(callingPackage);
-        if (policy == null) return;
+        if (!HookPolicyCache.INSTANCE.hasQueryRules(callingPackage)) return;
         final var callingUid = getCallingUid(param.thisObject);
+        final var policy = HookPolicyCache.INSTANCE.queryPolicy(callingPackage, callingUid);
+        if (policy == null) return;
 
         final var queryArgs = param.args[2] == null ? Bundle.EMPTY : (Bundle) param.args[2];
         final var signal = (CancellationSignal) param.args[3];
@@ -188,11 +189,7 @@ public class QueryHooker extends AbstractGuardedHook {
         }
 
         /** RECORD */
-        final var uid = callingUid != -1 ? callingUid : getCallingUid(param.thisObject);
-        if (uid == -1) {
-            return;
-        }
-        QuerySessionCache.recordQueriedPaths(callingPackage, uid, data, policy);
+        QuerySessionCache.recordQueriedPaths(callingPackage, callingUid, data, policy);
     }
 
     private static int getCallingUid(Object provider) {

@@ -21,6 +21,13 @@ class RecordingViewTest {
             overlay.replace("6 4", "7 5").replace("/mnt/user/0", "/storage")))
     }
 
+    @Test fun systemFuseAndForeignOverlaysAreNotReversibleRecordingMounts() {
+        assertEquals(RecordingView.SYSTEM_FUSE, view())
+        assertEquals(RecordingView.UNKNOWN, view(overlay.replace("6 4", "6 3")))
+        assertEquals(RecordingView.UNKNOWN, view(source.replace("/media/", "/other/"), overlay))
+        assertEquals(RecordingView.UNKNOWN, view(source, overlay.replace("0:341", "0:99")))
+    }
+
     @Test fun mismatchesRemainPending() {
         assertEquals(RecordingView.UNKNOWN, view(source))
         assertEquals(RecordingView.UNKNOWN, view(source, target.replace("254:46", "254:45")))

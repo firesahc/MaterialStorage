@@ -103,7 +103,7 @@ object MediaProviderHookGateway {
 
     fun behaviorConfirmed(revision: String, epoch: String, generation: Long): Boolean = runCatching {
         val status = JSONObject(nativeHookStatusJson()).getJSONObject("policyCache")
-        status.optBoolean("splitBehaviorSupported") &&
+        status.optBoolean("splitBehaviorSupported") && status.optBoolean("externalRecordingScopeSupported") &&
             status.optString("behaviorAppliedRevision") == revision &&
             status.optString("redirectAppliedPublisherEpoch") == epoch &&
             status.optLong("redirectAppliedGeneration") >= generation

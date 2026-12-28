@@ -135,7 +135,7 @@ object FileSystemEventConsumer {
                 }
 
                 try {
-                    observer.onEvent(timeMillis, packageName, path, flags)
+                    observer.onEvent(timeMillis, packageName, path, flags, event.optInt("uid", -1))
                 } catch (_: FileSystemObserver.BehaviorUnavailable) {
                     // 不是坏事件。不得推进游标或累加隔离次数。
                     failed = true

@@ -891,6 +891,7 @@ object NativeHookStatus {
                 put("redirectAppliedPublisherEpoch", applied.epoch)
                 put("redirectAppliedGeneration", applied.generation)
                 put("splitBehaviorSupported", true)
+                put("externalRecordingScopeSupported", true)
                 put("behaviorAppliedRevision", applied.behaviorRevision)
                 put("redirectExecutor", REDIRECT_EXECUTOR)
                 put("redirectLastError", redirectLastError)

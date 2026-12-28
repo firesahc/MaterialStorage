@@ -142,7 +142,7 @@ class Mounter {
         val userId = uid.toUserId()
         val policy = selectedPolicy ?: VfsRuntimePolicy.currentPolicy()
         val plan = VfsRuntimePolicy.getMountPlan(packageName, userId, policy)
-        val recordViaMount = !isFuseBpfEnabled && policy.behavior.shouldRecordExternal(packageName)
+        val recordViaMount = !isFuseBpfEnabled && policy.behavior.shouldRecordExternal(packageName, userId)
         if (recovery != null && !recovery.userActive()) return false
         // 新启动无需空挂载。主动重挂载仍需空计划，以恢复旧 namespace。
         if ((awaitApp || recovery != null) && plan?.isEmpty() != false && !recordViaMount) return false
@@ -165,6 +165,10 @@ class Mounter {
             )
             Log.i("MC_REDIRECT", "[Mounter] bindMount result=${result.success} " +
                     "pkg=$packageName pid=$pid detail=${result.reason}")
+            if (result.success) {
+                // 仅记录的进程也持有可逆覆盖，停止服务时同样需要还原。
+                if (recordViaMount) pidRecords.put(packageName, key) else pidRecords.remove(packageName, key)
+            }
             return handleBindMountResultLocked(packageName, key, result, planHash, recovery)
         }
 
@@ -519,7 +523,7 @@ class Mounter {
                         plan.sources.zip(plan.targets)
                     }
                 },
-                shouldUnmountDataRestriction = { !isFuseBpfEnabled && policy.behavior.shouldRecordExternal(it) },
+                shouldUnmountDataRestriction = { !isFuseBpfEnabled && policy.behavior.shouldRecordExternal(it, userId) },
             )
             when (selection) {
                 ProcessMountSelectionPolicy.Selection.None -> Unit
