@@ -1,6 +1,6 @@
 # 专属目录记录模式实施方案
 
-状态为设计提案，尚未实现。适用基线为 `fd0897a6bf42b5a9c7dbd802753b379144a952c7`，参考实现为 `78789611`。背景数据与未决问题见 [FUSE 性能回归调查](fuse-performance.md)。
+R01～R06 已实施并完成非 BPF 设备两轮对照，未覆盖项与异常见[实机复测记录](external-recording-validation.md)。R07、R08 待研究。适用基线为 `fd0897a6bf42b5a9c7dbd802753b379144a952c7`，参考实现为 `78789611`。背景数据与未决问题见 [FUSE 性能回归调查](fuse-performance.md)。
 
 ## 要交付的行为
 
