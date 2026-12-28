@@ -68,23 +68,6 @@ object SnapshotPublisher {
     }
 
     /**
-     * 发布重定向策略快照。
-     */
-    @Synchronized
-    @JvmOverloads
-    fun publishRedirectPolicy(policy: RedirectPolicySnapshot? = null): Boolean {
-        if (!DataBus.ensureInitialized()) return false
-
-        val snapshot = policyForPublication(policy)
-
-        val json = serializeRedirectPolicy(snapshot)
-        val written = DataBus.writeSnapshot(DataBusProtocol.SNAPSHOT_REDIRECT_POLICY, json)
-        val signaled = written && DataBus.signal(DataBusProtocol.SIGNAL_REDIRECT_POLICY_CHANGED)
-        Log.d(TAG, "publishRedirectPolicy: generation=${snapshot.generation}")
-        return written && signaled
-    }
-
-    /**
      * 使用同一份策略快照同时发布规则和 configured_mount_points。
      *
      * 规则变更时必须保持两者 generation/publisherEpoch 一致，避免 Hook

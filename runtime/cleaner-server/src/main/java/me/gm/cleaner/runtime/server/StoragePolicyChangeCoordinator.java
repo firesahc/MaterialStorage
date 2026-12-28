@@ -34,8 +34,9 @@ public class StoragePolicyChangeCoordinator {
         if (snapshot == null) {
             return FileSystemRecordContract.SYNC_PENDING;
         }
+        // Native 记录开关随挂载点一起提交，仅发布 redirect_policy 会让旧挂载点代次跳过 JNI。
         final boolean mounted = reconcileRecording(java.util.Collections.emptySet());
-        if (!SnapshotPublisher.INSTANCE.publishRedirectPolicy(snapshot)) {
+        if (!SnapshotPublisher.INSTANCE.publishStorageRedirectPolicySet(snapshot)) {
             return FileSystemRecordContract.SYNC_PENDING;
         }
         MediaProviderHookGateway.refreshPolicyFromDataBus();
@@ -70,7 +71,7 @@ public class StoragePolicyChangeCoordinator {
             return;
         }
         remountAffectedStorageRedirectPackages(previousPackages);
-        SnapshotPublisher.INSTANCE.publishRedirectPolicy(snapshot);
+        SnapshotPublisher.INSTANCE.publishStorageRedirectPolicySet(snapshot);
         MediaProviderHookGateway.refreshPolicyFromDataBus();
     }
 

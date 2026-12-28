@@ -996,7 +996,7 @@ object NativeHookStatus {
     }
 
     private fun aggregatePolicyState(): String {
-        val mountState = effectiveMountState()
+        val mountState = effectivePolicyState(mountPointsFreshnessState, mountPointsState)
         val redirectState = effectivePolicyState(redirectFreshnessState, redirectPolicyState)
         val readOnlyState = effectivePolicyState(readOnlyFreshnessState, readOnlyPolicyState)
         return when {
@@ -1015,12 +1015,6 @@ object NativeHookStatus {
                     readOnlyState == POLICY_STATE_APPLIED -> POLICY_STATE_APPLIED
             else -> POLICY_STATE_PENDING
         }
-    }
-
-    private fun effectiveMountState(): String = when {
-        mountPointsFreshnessState == FRESHNESS_STALE -> POLICY_STATE_STALE
-        mountPointsFreshnessState == FRESHNESS_UNKNOWN && mountPointsState == POLICY_STATE_PENDING -> POLICY_STATE_PENDING
-        else -> mountPointsState
     }
 
     private fun recordMountPointsSnapshotRead(
