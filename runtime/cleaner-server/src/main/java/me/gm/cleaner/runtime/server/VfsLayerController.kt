@@ -75,9 +75,17 @@ class VfsLayerController {
         observer.mountedStorage.remove(mountUserId)
     }
 
-    fun reconcileRecording(packages: Set<String>) {
-        checkNotNull(ObserverManager.getObserver(BaseProcessObserver::class.java))
-            .reconcileRecording(packages)
+    fun reconcileRecording(redirects: Set<String>): Boolean {
+        val change = VfsRuntimePolicy.recordingChange()
+        val platform = VfsRuntimePolicy.currentCapabilities()
+        if (change == null || !platform.fuseAvailable || platform.isFuseBpfEnabled) {
+            if (redirects.isNotEmpty()) remount(redirects.toTypedArray())
+        } else {
+            checkNotNull(ObserverManager.getObserver(BaseProcessObserver::class.java))
+                .reconcileRecording(change, redirects, platform.mediaProviderPackageName)
+        }
+        if (change != null) VfsRuntimePolicy.acknowledgeRecording(change)
+        return true
     }
 
     fun remount(packageNames: Array<String>) {

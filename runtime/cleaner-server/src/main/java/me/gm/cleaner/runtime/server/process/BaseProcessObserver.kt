@@ -5,7 +5,10 @@ import android.util.Log
 import androidx.annotation.CallSuper
 import api.SystemService
 import me.gm.cleaner.core.common.RuntimeFileUtils.isIsolatedUid
+import me.gm.cleaner.core.common.RuntimeFileUtils.toAppId
+import me.gm.cleaner.core.common.AndroidFilesystemConfig.AID_APP_START
 import me.gm.cleaner.core.common.RuntimeFileUtils.toUserId
+import me.gm.cleaner.runtime.server.RecordingMountChanges
 import me.gm.cleaner.runtime.server.VfsRuntimePolicy
 import me.gm.cleaner.runtime.server.lifecycle.BaseObserver
 import me.gm.cleaner.runtime.server.vfs.mount.Mounter
@@ -37,11 +40,17 @@ abstract class BaseProcessObserver : BaseObserver() {
                 isMounterActiveForUid(procInfo.uid) && procInfo.pkgList.any { packageNames.contains(it) }
         }
 
-    fun reconcileRecording(packages: Set<String>) {
+    internal fun reconcileRecording(
+        change: RecordingMountChanges.Change, redirects: Set<String>, mediaProvider: String
+    ) {
         val affected = SystemService.getRunningAppProcesses().filter { info ->
             !info.uid.isIsolatedUid() && isMounterActiveForUid(info.uid) &&
-                info.pkgList.any { it in packages }
-        }
+                (info.pkgList.any { it in redirects } ||
+                    (info.pid != android.os.Process.myPid() && info.processName != "system" &&
+                        mediaProvider !in info.pkgList && change.affects(info.pkgList) &&
+                        (info.uid.toAppId() >= AID_APP_START ||
+                            PackageInfoMapper.getPackageName(info.uid, info.processName) in info.pkgList)))
+        }.distinctBy { it.pid }
         mounter.forProcList(affected, false, true)
     }
 

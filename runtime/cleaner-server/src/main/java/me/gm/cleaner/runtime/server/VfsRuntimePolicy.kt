@@ -17,18 +17,15 @@ object VfsRuntimePolicy {
     @Volatile
     private var policySnapshot: RedirectPolicySnapshot? = null
 
-    // 其他策略刷新也可能已投影新名单，保留尚未协调的变化至行为同步入口。
-    private val pendingRecordMounts = linkedSetOf<String>()
+    // 刷新可能来自多个入口，只在挂载协调完成后推进已处理的记录策略。
+    private val recordingChanges = RecordingMountChanges()
 
     @Synchronized
-    fun takeRecordMountChanges(): Set<String> = pendingRecordMounts.toSet().also {
-        pendingRecordMounts.clear()
-    }
+    internal fun recordingChange() = recordingChanges.pending()
 
     @Synchronized
-    fun retryRecordMounts(packages: Set<String>) {
-        pendingRecordMounts.addAll(packages)
-    }
+    internal fun acknowledgeRecording(change: RecordingMountChanges.Change) =
+        recordingChanges.acknowledge(change)
 
     @Volatile
     private var platformCapabilities: PlatformCapabilities? = null
@@ -66,14 +63,7 @@ object VfsRuntimePolicy {
     }
 
     private fun install(snapshot: RedirectPolicySnapshot): RedirectPolicySnapshot {
-        val previous = policySnapshot?.behavior
-        val next = snapshot.behavior
-        if (previous != null && (previous.recordExternalAppSpecificStorage || next.recordExternalAppSpecificStorage)) {
-            val old = previous.recordingExcludedPackages
-            val new = next.recordingExcludedPackages
-            pendingRecordMounts += old - new
-            pendingRecordMounts += new - old
-        }
+        recordingChanges.install(snapshot.behavior)
         policySnapshot = snapshot
         return snapshot
     }
