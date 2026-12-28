@@ -12,7 +12,7 @@ int main() {
     assert(mount_identity::parse_start(STAT_PREFIX "12345 23 24\n", &ticks) && ticks == 12345);
     assert(mount_identity::parse_start(STAT_PREFIX "18446744073709551615 23", &ticks));
     assert(ticks == ULLONG_MAX);
-    for (auto stat : {"", "123 (x) S 0", STAT_PREFIX, STAT_PREFIX "0 23", STAT_PREFIX "+2 23",
+    for (auto stat : {"", "123 (x) S 0", STAT_PREFIX, STAT_PREFIX "12", STAT_PREFIX "0 23", STAT_PREFIX "+2 23",
                       STAT_PREFIX "-1 23", STAT_PREFIX "22a 23", STAT_PREFIX "18446744073709551616 "}) {
         assert(!mount_identity::parse_start(stat, &ticks) && errno == EINVAL && ticks == ULLONG_MAX);
     }

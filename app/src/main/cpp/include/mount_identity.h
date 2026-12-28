@@ -65,7 +65,7 @@ namespace mount_identity {
         }
         while (*cursor == ' ') ++cursor;
         unsigned long long value;
-        if (!decimal<ULLONG_MAX>(cursor, value) || !value || (*cursor && *cursor != ' ')) {
+        if (!decimal<ULLONG_MAX>(cursor, value) || !value || *cursor != ' ') {
             return invalid();
         }
         errno = 0;

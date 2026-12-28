@@ -234,10 +234,13 @@ static bool is_storage_path(const char *path) {
         return false;
     }
     for (const char *p = path; *p != '\0'; ++p) {
+        // Modified UTF-8 用 C0 80 表示 Java 字符串中的空字符。
+        if (static_cast<unsigned char>(*p) == 0xc0 &&
+            static_cast<unsigned char>(p[1]) == 0x80) return false;
         if (*p != '/') {
             continue;
         }
-        if (p[1] == '/') {
+        if (!p[1] || p[1] == '/') {
             return false;
         }
         if (p[1] == '.' && (p[2] == '/' || p[2] == '\0')) {
@@ -509,10 +512,18 @@ static MountStatus await_mount_result(int fd, pid_t child) {
     status.elapsed_ms = static_cast<int>(mount_now_ms() - started);
     close(fd);
     reap_mount_child(child, status, !got_result && strcmp(status.stage, "child_exited") != 0);
+#ifndef NDEBUG
+    if (!got_result) {
+        constexpr const char *names[] = {"identity", "mountinfo", "baseline", "recovery", "overlay",
+                                         "rules", "rollback", "result", "unknown"};
+        static_assert(sizeof(names) / sizeof(*names) == static_cast<unsigned>(ChildStep::Count) + 1);
+        LOGE("mount child=%d phase=%s index=%d lastStep=%s elapsed=%dms", child,
+             mount_phase_name(phase), index, names[static_cast<unsigned>(last_step)], status.elapsed_ms);
+    }
+#endif
     return status;
 }
 
-/// 解析 /proc/<pid>/stat 第 22 字段（starttime）：PID 被系统复用后该值必然变化。
 /// 双读收敛的目标身份采集：前后 starttime 一致且 UID 匹配才采信，
 /// 防止读取间隙目标死亡且 PID 被系统复用导致张冠李戴。
 bool Mount::sample_identity(int pid, unsigned int *uid, unsigned long long *start_time) {
@@ -579,7 +590,9 @@ static void terminate_target_if_same(pid_t pid, uid_t uid, unsigned long long ex
         // 兼容旧客户端。true 表示原目标已处置，无须追加整包强停。
         status.target_terminated = resolved;
     };
-    android::base::unique_fd handle(static_cast<int>(syscall(__NR_pidfd_open, pid, 0)));
+    // 内置 DefaultCloser 在 API 29 以下不会关闭描述符。
+    struct PidFdCloser { static void Close(int fd) { ::close(fd); } };
+    android::base::unique_fd_impl<PidFdCloser> handle(static_cast<int>(syscall(__NR_pidfd_open, pid, 0)));
     const int open_error = errno;
     if (handle.get() < 0 && open_error == ESRCH) return record("already_gone", true);
     unsigned long long observed = 0;

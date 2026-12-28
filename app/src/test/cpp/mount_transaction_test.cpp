@@ -1,5 +1,5 @@
 // 独立 Android NDK 测试。包含实现以覆盖真实的等待、身份复核和回收路径。
-// 使用 Android API 29+ clang++，
+// 使用 Android API 26+ clang++（29+ 额外验证 fdsan），
 // 选项 -std=gnu++20 -ffunction-sections -fdata-sections
 // -Wl,--gc-sections -Iapp/src/main/cpp/include -static-libstdc++ -llog 编译。
 // 不挂载，不操作测试子进程以外的任何进程。
@@ -13,7 +13,9 @@ static int expected_fd = -1;
 static bool simulate_failure;
 static int simulated_setns(int fd, int type) {
     assert(type == CLONE_NEWNS && fd == expected_fd);
+#if __ANDROID_API__ >= 29
     assert(android_fdsan_get_owner_tag(fd) == 123);
+#endif
     errno = EPERM;
     return simulate_failure ? -1 : 0;
 }
@@ -46,6 +48,7 @@ static void enter_mutation(int fd) {
 }
 
 int main() {
+#if __ANDROID_API__ >= 29
     // 在隔离子进程构造标签残留，分别经过 setns 成功、失败路径。
     // 只替换 setns，用 /dev/null 真实执行 open 和 close，避免要求 Root。
     const auto tagged = run_child([](int) {
@@ -63,6 +66,7 @@ int main() {
         sys__exit(0);
     });
     assert(tagged.child_exit == 0 && tagged.child_signal == 0);
+#endif
     // ns/mnt 缺失但 PID 仍在，保留真实失败及原始 errno。
     const auto live = run_child([](int fd) { fail_namespace_entry(fd, getpid(), ENOENT); });
     assert(!strcmp(live.stage, "setns") && live.err == ENOENT && !live.namespace_dirty);
@@ -133,7 +137,12 @@ int main() {
     assert(observedUid == getuid() && observedStart == start && start > 0);
     assert(!read_target_identity(child, getuid() + 1, &observedStart) && errno == ESTALE);
     MountStatus disposition{};
-    terminate_target_if_same(child, getuid(), start + 1, disposition);
+    const int slot = sys_open("/dev/null", O_RDONLY, 0);
+    assert(slot >= 0 && sys_close(slot) == 0);
+    for (int i = 0; i < 32; ++i) {
+        terminate_target_if_same(child, getuid(), start + 1, disposition);
+        assert(sys_open("/dev/null", O_RDONLY, 0) == slot && sys_close(slot) == 0);
+    }
     assert(!strcmp(disposition.disposition, "identity_changed") && kill(child, 0) == 0);
     terminate_target_if_same(child, getuid(), start, disposition);
     assert(!strcmp(disposition.disposition, "signal_sent"));
