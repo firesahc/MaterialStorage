@@ -27,6 +27,7 @@
 #include "obfs-string.h"
 #include "include/mount_transaction_policy.h"
 #include "Mount.h"
+#include "include/recording_source.h"
 
 using android::base::StringPrintf;
 
@@ -678,46 +679,6 @@ static void terminate_target_if_same(pid_t pid, uid_t uid, unsigned long long ex
     record("signal_failed", false, errno);
 }
 
-// 只识别当前用户同一 FUSE 卷的可逆叠挂。未知布局不操作源挂载。
-enum class RecordingSource { ORIGINAL, OVERLAY, ABSENT, UNKNOWN };
-
-static RecordingSource recording_source(const std::string &target, uid_t user) {
-    FILE *info = fopen("/proc/self/mountinfo", "re");
-    if (!info) return RecordingSource::UNKNOWN;
-    const auto volume = StringPrintf("/mnt/user/%d/emulated", user);
-    const auto root = StringPrintf("/%d/Android/data", user);
-    int lower = -1, upperParent = -2, count = 0;
-    std::string fuseDevice, overlayDevice;
-    char *line = nullptr;
-    size_t length = 0;
-    while (getline(&line, &length, info) >= 0) {
-        if (!strstr(line, volume.c_str())) continue;
-        int id, parent;
-        char path[128], source[128], device[32];
-        if (sscanf(line, "%d %d %31s %127s %127s", &id, &parent, device, source, path) != 5) continue;
-        const bool fuse = strstr(line, " - fuse /dev/fuse ") != nullptr;
-        if (volume == path && fuse) fuseDevice = device;
-        if (target != path) continue;
-        ++count;
-        if (fuse && root == source) {
-            upperParent = parent;
-            overlayDevice = device;
-        } else if ((strstr(line, " - f2fs ") || strstr(line, " - ext4 ")) &&
-                   (root == source || "/media" + root == source)) {
-            lower = id;
-        }
-    }
-    const bool complete = feof(info) && !ferror(info);
-    free(line);
-    fclose(info);
-    if (!complete) return RecordingSource::UNKNOWN;
-    if (count == 0) return RecordingSource::ABSENT;
-    if (lower > 0 && count == 1) return RecordingSource::ORIGINAL;
-    if (lower > 0 && count == 2 && lower == upperParent && overlayDevice == fuseDevice)
-        return RecordingSource::OVERLAY;
-    return RecordingSource::UNKNOWN;
-}
-
 /// 从用户源视图重建 /storage，保留原挂载子树。
 static MountStatus restore_storage_baseline(bool useSdcardFs, const std::string &storage,
                                             const std::string &storageSource,
@@ -874,7 +835,7 @@ namespace Mount {
         // 必须先恢复源视图，再递归复制 /mnt/user。重复启用不叠加新的覆盖层。
         mark_step(sock, ChildStep::MountInfo);
         const auto recording = useSdcardFs || fuseBypass ? RecordingSource::ABSENT
-                : recording_source(androidDataFuseDir, user_id);
+                : recording_source(androidDataFuseDir.c_str(), user_id);
         if (recording == RecordingSource::UNKNOWN && unmountDataRestriction) {
             fail_child(sock, "recording_source_unknown", EINVAL, -1, nullptr,
                        androidDataFuseDir.c_str(), MountPhase::NAMESPACE_ENTERED);
