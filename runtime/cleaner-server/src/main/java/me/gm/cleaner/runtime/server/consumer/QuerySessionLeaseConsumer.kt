@@ -50,7 +50,8 @@ internal data class QueryLease(
 }
 
 internal fun mayReleaseLeaseDirectory(path: String, active: Set<String>, mounts: Set<String>?): Boolean =
-    mounts != null && path !in mounts && path !in active
+    mounts != null && mounts.none { it.equals(path, ignoreCase = true) } &&
+            active.none { it.equals(path, ignoreCase = true) }
 
 /** 仅回收本进程确定新建且身份未变的空叶目录。重启、挂载状态未知时不猜测所有权。 */
 object QuerySessionLeaseConsumer {

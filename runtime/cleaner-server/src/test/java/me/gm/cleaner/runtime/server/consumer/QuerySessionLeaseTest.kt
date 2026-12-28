@@ -43,6 +43,8 @@ class QuerySessionLeaseTest {
         val shared = setOf(lease.path)
         assertFalse(mayReleaseLeaseDirectory(lease.path, shared, emptySet()))
         assertFalse(mayReleaseLeaseDirectory(lease.path, emptySet(), shared))
+        assertFalse(mayReleaseLeaseDirectory("/Photos", setOf("/photos"), emptySet()))
+        assertFalse(mayReleaseLeaseDirectory("/Photos", emptySet(), setOf("/photos")))
         assertFalse(mayReleaseLeaseDirectory(lease.path, emptySet(), null))
         assertTrue(mayReleaseLeaseDirectory(lease.path, emptySet(), emptySet()))
     }
