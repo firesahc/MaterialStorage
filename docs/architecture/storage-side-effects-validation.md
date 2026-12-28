@@ -31,6 +31,8 @@ Android 15，marble，非 BPF，用户 0。用户 999 的卷也已挂载。本�
 
 ## 未解决的设备异常
 
+以下保留 Debug 518 当时的结论。后续隔离复现、修复边界和 Debug 525 实机复测见[挂载子进程安全验证](mount-child-safety-validation.md)。
+
 五轮期间 VFS 曾降级。停启前累计 1236 次挂载尝试，记录两次失败。该计数包含整个服务周期，不是独立样本的故障率。
 
 - `com.android.managedprovisioning` 的事务在 `baseline_ready` 阶段等待结果超时，耗时 15027 ms，`dirty=true`，`targetDisposition=signal_sent`。服务报告已向目标发送信号，未独立确认目标退出。该事件不能归因于目录准备。
