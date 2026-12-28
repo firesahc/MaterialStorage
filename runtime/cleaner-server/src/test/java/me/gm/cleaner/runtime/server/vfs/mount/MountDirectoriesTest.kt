@@ -40,6 +40,18 @@ class MountDirectoriesTest {
         assertEquals(setOf(next, "/storage/emulated/0"), dirs.paths())
     }
 
+    @Test fun preparationFailureDoesNotSpreadToOtherInstancesOrSurviveSuccessfulRetry() {
+        val dirs = MountDirectories()
+        dirs.replace(push, "a", listOf(old))
+        dirs.replace(main, "a", listOf(old))
+        dirs.protect(main, listOf(next))
+        dirs.prepared(main, false)
+        assertEquals(setOf(main), dirs.failures())
+        dirs.prepared(main, true)
+        assertTrue(dirs.failures().isEmpty())
+        assertTrue(dirs.paths().containsAll(listOf(old, next)))
+    }
+
     @Test fun usersAndPidGenerationsAreIndependent() {
         val dirs = MountDirectories()
         val clone = ProcessKey(3, 99910001, 3)

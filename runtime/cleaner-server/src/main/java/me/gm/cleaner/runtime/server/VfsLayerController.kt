@@ -164,7 +164,7 @@ class VfsLayerController {
         val startUpAwarePids = observer.getStartUpAwarePids(packageName)
         val processes = selectProcesses(flags, startUpAwarePids)
         val mountFailedPids = observer.getMountFailedPids()
-        val mkdir = observer.getMountedPackages().contains(packageName)
+        val preparationFailures = observer.getPreparationFailures()
         // 只有已配置重定向的包才走 uid 权威判定，非重定向包保持 pkgList 语义，
         // 避免把不在重定向配置中的查询误判成没有进程。
         val uidMappingReady = VfsRuntimePolicy.getStorageRedirectPackages()
@@ -186,7 +186,7 @@ class VfsLayerController {
                     userId,
                     startUpAwarePids,
                     mountFailedPids,
-                    mkdir,
+                    preparationFailures,
                 ))
                 userIds.add(userId)
             }
@@ -232,7 +232,7 @@ class VfsLayerController {
             ?: return empty
         val startUpAwarePids = observer.getAllStartUpAwarePids()
         val mountFailedPids = observer.getMountFailedPids()
-        val mountedPackages = observer.getMountedPackages()
+        val preparationFailures = observer.getPreparationFailures()
         val srPackages = VfsRuntimePolicy.getStorageRedirectPackages()
         val processes = selectProcesses(flags, startUpAwarePids)
         // 映射就绪用 uid 权威归属，未就绪保守回退 pkgList，绝不直接返回空。
@@ -261,7 +261,7 @@ class VfsLayerController {
                     userId,
                     startUpAwarePids,
                     mountFailedPids,
-                    mountedPackages.contains(packageName),
+                    preparationFailures,
                 )
                 val status = statuses.getOrPut(packageName) { MutablePackageStatus() }
                 status.pids.add(procInfo.pid)
@@ -412,7 +412,7 @@ class VfsLayerController {
         userId: Int,
         startUpAwarePids: Set<ProcessKey>,
         mountFailedPids: Set<ProcessKey>,
-        mkdir: Boolean,
+        preparationFailures: Set<ProcessKey>,
     ): Int {
         val key = (sample as? ProcessSample.Live)?.key ?: return PackageStatus.PID_FLAG_UNKNOWN
         val pid = key.pid
@@ -432,7 +432,7 @@ class VfsLayerController {
         if (mountFailedPids.contains(key)) {
             pidFlag = pidFlag or PackageStatus.PID_FLAG_MOUNT_FAILED
         }
-        if (!mkdir) {
+        if (key in preparationFailures) {
             pidFlag = pidFlag or PackageStatus.PID_FLAG_MKDIR_FAILED
         }
         return normalizePidFlag(pidFlag, pid)

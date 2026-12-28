@@ -135,6 +135,8 @@ abstract class BaseProcessObserver : BaseObserver() {
 
     internal fun getMountFailedPids(): Set<ProcessKey> = mounter.getMountFailedPids()
 
+    internal fun getPreparationFailures(): Set<ProcessKey> = mounter.getPreparationFailures()
+
     fun getMountedPackages(): Set<String> = mounter.getMountedPackages()
 
     fun getTotalMountAttempts(): Int = mounter.getTotalAttempts()

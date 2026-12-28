@@ -125,7 +125,7 @@ class Mounter {
         packageName: String, key: ProcessKey, awaitApp: Boolean = false, recovery: RecoveredStart? = null,
         selectedPolicy: RedirectPolicySnapshot? = null,
     ): Boolean {
-        if (!key.valid) return false
+        if (shuttingDown || !key.valid) return false
         val (pid, uid, start) = key
         val sample = ProcessSample.read(pid, uid, awaitApp)
         if (sample !is ProcessSample.Live || sample.key != key) {
@@ -176,7 +176,9 @@ class Mounter {
         pidRecords.put(packageName, key)
         val paths = plan.mkdirList.distinct()
         directories.protect(key, paths)
-        if (!RuntimeFileUtils.auto_prepare_dirs(paths.toTypedArray(), uid)) {
+        val prepared = RuntimeFileUtils.auto_prepare_dirs(paths.toTypedArray(), uid)
+        directories.prepared(key, prepared)
+        if (!prepared) {
             // 尚未进入 namespace 事务。保留旧计划，通过既有失败通道进行有界重试。
             val failure = RuntimeFileUtils.BindMountResult(false, "prepare_dirs", 0, "directory preparation failed")
             return handleBindMountResultLocked(packageName, key, failure, planHash, recovery)
@@ -469,6 +471,7 @@ class Mounter {
     private fun processVerified(
         processes: List<VerifiedProcess>, checkMountState: Boolean, remount: Boolean
     ) = synchronized(lock) {
+        if (shuttingDown) return@synchronized
         val targets = if (checkMountState) checkAndRecordLocked(processes) else processes
         if (remount) remountLocked(targets)
     }
@@ -503,7 +506,7 @@ class Mounter {
     }
 
     internal fun reconcileOne(info: ActivityManager.RunningAppProcessInfo, key: ProcessKey): Boolean =
-        synchronized(lock) { key in remountLocked(listOf(info to key)) }
+        synchronized(lock) { !shuttingDown && key in remountLocked(listOf(info to key)) }
 
     private fun remountLocked(procList: List<VerifiedProcess>): Set<ProcessKey> {
         val applied = mutableSetOf<ProcessKey>()
@@ -635,6 +638,8 @@ class Mounter {
     internal fun getMountFailedPids(): Set<ProcessKey> = synchronized(lock) {
         mountFailedPids.toSet()
     }
+
+    internal fun getPreparationFailures(): Set<ProcessKey> = synchronized(lock) { directories.failures() }
 
     fun getMountedPackages(): Set<String> = synchronized(lock) {
         directories.packages()

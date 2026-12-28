@@ -5,6 +5,7 @@ import me.gm.cleaner.runtime.server.process.ProcessKey
 /** 由 Mounter 持锁访问。每个进程只有一个挂载视图，等价包共享该视图。 */
 internal class MountDirectories {
     private class View {
+        var preparationFailed = false
         val packages = mutableSetOf<String>()
         val paths = mutableSetOf<String>()
     }
@@ -22,6 +23,12 @@ internal class MountDirectories {
             }
         }
     }
+
+    fun prepared(key: ProcessKey, success: Boolean) {
+        views.getValue(key).preparationFailed = !success
+    }
+
+    fun failures(): Set<ProcessKey> = views.filterValues { it.preparationFailed }.keys
 
     fun observe(key: ProcessKey, pkg: String, paths: List<String>) {
         protect(key, paths)
