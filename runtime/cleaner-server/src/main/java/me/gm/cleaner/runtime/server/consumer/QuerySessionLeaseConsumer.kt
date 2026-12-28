@@ -125,22 +125,34 @@ object QuerySessionLeaseConsumer {
             }
         }
         if (remove.isEmpty()) return applied
-        // 不在写锁内查询 PMS 或获取挂载锁。并发续租可能替换同名文件，延至下轮重判。
-        val mounts = if (complete && retired.isNotEmpty()) {
-            ObserverManager.getObserver(BaseProcessObserver::class.java)?.getMountedDirs()?.toSet()
+        // 顺序为挂载锁 → 策略锁 → 租约锁，引用核对与 rmdir 之间不能开始新的挂载。
+        val observer = if (complete && retired.any { it in created }) {
+            ObserverManager.getObserver(BaseProcessObserver::class.java)
         } else null
-        // 若扫描期间策略被替换，交给下一轮按新策略重判，不能依据旧名单删除。
+        fun retire(mounts: Set<String>?) {
+            synchronized(VfsRuntimePolicy) {
+                if (policy !== VfsRuntimePolicy.currentPolicy()) return
+                synchronized(leaseLock) {
+                    if (writes != before) return
+                    for (path in retired) {
+                        if (path in active) continue
+                        val owned = created.remove(path) ?: continue
+                        if (mayReleaseLeaseDirectory(path, active, mounts) && owned == identity(path)) {
+                            RuntimeFileUtils.rm_dir(path)
+                        }
+                    }
+                }
+            }
+        }
+        observer?.withMountedDirs { paths ->
+            retire(paths.takeIf { ObserverManager.getObserver(BaseProcessObserver::class.java) === observer })
+        }
+        // 批量清理租约文件不占用挂载锁。再次核对并发续租及策略切换。
         synchronized(VfsRuntimePolicy) {
             if (policy !== VfsRuntimePolicy.currentPolicy()) return applied
             synchronized(leaseLock) {
                 if (writes != before) return applied
-                for (path in retired) {
-                    if (path in active) continue
-                    val owned = created.remove(path) ?: continue
-                    if (mayReleaseLeaseDirectory(path, active, mounts) && owned == identity(path)) {
-                        RuntimeFileUtils.rm_dir(path)
-                    }
-                }
+                if (observer == null) retired.filterNot(active::contains).forEach(created::remove)
                 remove.forEach { DataBus.deleteLeaseFile(CATEGORY, it) }
             }
         }

@@ -22,7 +22,6 @@ import me.gm.cleaner.runtime.server.VfsRuntimePolicy
 import me.gm.cleaner.runtime.server.process.RecoveredStart
 import me.gm.cleaner.runtime.server.process.ProcessKey
 import me.gm.cleaner.runtime.server.process.ProcessSample
-import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 private typealias VerifiedProcess = Pair<ActivityManager.RunningAppProcessInfo, ProcessKey>
@@ -39,8 +38,8 @@ class Mounter {
     private val pidRecords: SetMultimap<String, ProcessKey> =
         Multimaps.newSetMultimap(ArrayMap()) { ArraySet() }
     private val mountFailedPids: MutableSet<ProcessKey> = mutableSetOf()
-    private val mkdirRecords: SetMultimap<String, String> =
-        Multimaps.newSetMultimap(ArrayMap()) { ArraySet() }
+    private val directories = MountDirectories()
+    private var shuttingDown = false
 
     private val exits = ProcessExitChecks(handler, lock, pidRecords, mountFailedPids, ::forgetLocked)
 
@@ -167,18 +166,20 @@ class Mounter {
                     "pkg=$packageName pid=$pid detail=${result.reason}")
             if (result.success) {
                 // 仅记录的进程也持有可逆覆盖，停止服务时同样需要还原。
-                if (recordViaMount) pidRecords.put(packageName, key) else pidRecords.remove(packageName, key)
+                directories.forget(key)
+                pidRecords.removeInstance(key)
+                if (recordViaMount) pidRecords.put(packageName, key)
             }
             return handleBindMountResultLocked(packageName, key, result, planHash, recovery)
         }
 
         pidRecords.put(packageName, key)
-        if (!mkdirRecords.containsKey(packageName)) {
-            val mkdirRecord = mutableSetOf<String>()
-            plan.mkdirList.forEach { record(mkdirRecord, it) }
-            if (RuntimeFileUtils.auto_prepare_dirs(mkdirRecord.toTypedArray(), uid)) {
-                mkdirRecords.putAll(packageName, mkdirRecord)
-            }
+        val paths = plan.mkdirList.distinct()
+        directories.protect(key, paths)
+        if (!RuntimeFileUtils.auto_prepare_dirs(paths.toTypedArray(), uid)) {
+            // 尚未进入 namespace 事务。保留旧计划，通过既有失败通道进行有界重试。
+            val failure = RuntimeFileUtils.BindMountResult(false, "prepare_dirs", 0, "directory preparation failed")
+            return handleBindMountResultLocked(packageName, key, failure, planHash, recovery)
         }
         val result = RuntimeFileUtils.bind_mount_result(
             pid, uid,
@@ -206,6 +207,17 @@ class Mounter {
             fallback
         } else {
             result
+        }
+        if (effective.success) {
+            directories.replace(key, packageName, paths)
+            // 同一次重试也可能由代表包单独执行，保留仍登记在此实例的等价包。
+            pidRecords.keySet().filter { it != packageName && pidRecords.containsEntry(it, key) }
+                .forEach { alias ->
+                    val other = VfsRuntimePolicy.getMountPlan(alias, userId, policy)
+                    if (other?.sources == plan.sources && other.targets == plan.targets) {
+                        directories.observe(key, alias, paths)
+                    } else pidRecords.remove(alias, key)
+                }
         }
         return handleBindMountResultLocked(packageName, key, effective, planHash, recovery)
     }
@@ -428,15 +440,8 @@ class Mounter {
         exits.remove(key)
         mountFailedPids.remove(key)
         mountRetryCount.remove(key)
-        pidRecords.removeInstance(key).forEach(::removeMountDirsLocked)
-    }
-
-    private fun record(mkdirRecord: MutableSet<String>, dir: String) {
-        if (RuntimeFileUtils.childOf(RuntimeFileUtils.externalStorageDirParent, dir)) {
-            mkdirRecord.add(dir)
-            val parent = File(dir).parent ?: return
-            record(mkdirRecord, parent)
-        }
+        pidRecords.removeInstance(key)
+        directories.forget(key)
     }
 
     fun forProcListAsync(
@@ -485,9 +490,8 @@ class Mounter {
                 if (targets.size == mountedIndices.size && mountedIndices.all { it >= 0 }) {
                     dropPreviousGenerationLocked(key)
                     pidRecords.put(packageName, key)
-                    if (!mkdirRecords.containsKey(packageName)) {
-                        mkdirRecords.putAll(packageName, plan.mkdirList)
-                    }
+                    // 这里只核对了目标，不能据此释放旧来源。
+                    directories.observe(key, packageName, plan.mkdirList)
                 } else {
                     remountPackages += packageName to key.uid.toUserId()
                 }
@@ -507,11 +511,8 @@ class Mounter {
             ProcessSample.read(key.pid, key.uid) == ProcessSample.Live(key)
         }
         for ((procInfo, key) in current) {
-            dropPreviousGenerationLocked(key)
-            procInfo.pkgList.forEach(::removeMountDirsLocked)
-        }
-        for ((procInfo, key) in current) {
             if (ProcessSample.read(key.pid, key.uid) != ProcessSample.Live(key)) continue
+            dropPreviousGenerationLocked(key)
             val userId = procInfo.uid.toUserId()
             // bind_mount 会重建整个进程的 /storage namespace，不能对 pkgList 逐包调用，
             // 否则最后一个未配置包会清除前面已经应用的规则。
@@ -532,9 +533,6 @@ class Mounter {
                 is ProcessMountSelectionPolicy.Selection.Selected -> {
                     val equivalentPackages = procInfo.pkgList
                         .filter { it != selection.packageName }
-                    equivalentPackages.forEach { packageName ->
-                        clearProcessPackageStateLocked(packageName, key)
-                    }
                     if (bindMountLocked(selection.packageName, key, selectedPolicy = policy)) {
                         applied.add(key)
                         // 等价包与代表包共享同一 namespace，登记相同的 pid 与目录。
@@ -542,21 +540,13 @@ class Mounter {
                             val plan = VfsRuntimePolicy.getMountPlan(packageName, userId, policy)
                                 ?: return@forEach
                             pidRecords.put(packageName, key)
-                            if (!mkdirRecords.containsKey(packageName)) {
-                                mkdirRecords.putAll(packageName, plan.mkdirList)
-                            }
+                            directories.observe(key, packageName, plan.mkdirList)
                         }
                     }
                 }
             }
         }
         return applied
-    }
-
-    /** 清理等价包在该进程上的状态登记；目录登记由统一的 removeMountDirsLocked 管理。 */
-    private fun clearProcessPackageStateLocked(packageName: String, key: ProcessKey) {
-        pidRecords.remove(packageName, key)
-        mountRetryCount.remove(key)
     }
 
     /**
@@ -569,10 +559,7 @@ class Mounter {
         key: ProcessKey,
         conflictingPackages: Set<String>,
     ) {
-        procInfo.pkgList.forEach { packageName ->
-            pidRecords.remove(packageName, key)
-            mountRetryCount.remove(key)
-        }
+        mountRetryCount.remove(key)
         totalAttempts.incrementAndGet()
         val reset = RuntimeFileUtils.bind_mount_result(
             pid = procInfo.pid,
@@ -583,6 +570,10 @@ class Mounter {
             targets = emptyArray(),
             expectedStart = key.start,
         )
+        if (reset.success) {
+            pidRecords.removeInstance(key)
+            directories.forget(key)
+        }
         if (MountFailureRetryPolicy.isExpectedTargetDisappearance(reset.stage, reset.namespaceDirty)) {
             gateRefusalCount.incrementAndGet()
             forgetLocked(key)
@@ -633,24 +624,6 @@ class Mounter {
 
     internal fun recheckExit(pid: Int, uid: Int) = exits.schedule(pid, uid = uid)
 
-    private fun removeMountDirsLocked(packageName: String) {
-        if (!mkdirRecords.containsKey(packageName)) {
-            return
-        }
-        val others = mkdirRecords.asMap()
-            .filterKeys { it != packageName }
-            .values
-            .flatten()
-            .toSet()
-        val dirs = mkdirRecords[packageName]
-            .filter { !others.contains(it) }
-            .sortedByDescending { it.length }
-        mkdirRecords.removeAll(packageName)
-        dirs.forEach { dir ->
-            RuntimeFileUtils.rm_dir(dir)
-        }
-    }
-
     internal fun getRecordedPids(packageName: String): Set<ProcessKey> = synchronized(lock) {
         pidRecords[packageName].toSet()
     }
@@ -664,14 +637,19 @@ class Mounter {
     }
 
     fun getMountedPackages(): Set<String> = synchronized(lock) {
-        mkdirRecords.keySet().toSet()
+        directories.packages()
     }
 
     fun getMountedDirs(): List<String> = synchronized(lock) {
-        mkdirRecords.values().toList()
+        directories.paths().toList()
+    }
+
+    internal fun withMountedDirs(action: (Set<String>?) -> Unit) = synchronized(lock) {
+        action(if (shuttingDown) null else directories.paths())
     }
 
     fun resetAllMounts() = synchronized(lock) {
+        shuttingDown = true
         pidRecords.values().toSet().forEach { key ->
             val (pid, uid, start) = key
             if (ProcessSample.read(pid, uid) != ProcessSample.Live(key)) {
@@ -699,7 +677,7 @@ class Mounter {
         mountRetryCount.clear()
         exits.clear()
         pidRecords.clear()
-        mkdirRecords.keySet().toList().forEach { removeMountDirsLocked(it) }
+        directories.clear()
     }
 
     fun getTotalAttempts(): Int = totalAttempts.get()

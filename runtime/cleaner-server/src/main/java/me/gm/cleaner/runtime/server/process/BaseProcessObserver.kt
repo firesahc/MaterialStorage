@@ -160,6 +160,8 @@ abstract class BaseProcessObserver : BaseObserver() {
 
     fun getMountedDirs(): List<String> = mounter.getMountedDirs()
 
+    internal fun withMountedDirs(action: (Set<String>?) -> Unit) = mounter.withMountedDirs(action)
+
     fun getLastMountFailure(): Mounter.MountFailure? = mounter.getLastMountFailure()
 
     /** 最近一次挂载失败对应的统一错误码（ErrorCodes 注册表），无失败时为空串。 */
