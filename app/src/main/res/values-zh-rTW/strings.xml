@@ -114,8 +114,14 @@
     <string name="record_shared_storage_title">記錄共用儲存空間中的檔案操作</string>
     <string name="record_external_app_specific_storage_title">記錄應用程式專屬目錄的檔案操作（實驗性）</string>
     <string name="record_external_app_specific_storage_summary">透過 FUSE 記錄外部儲存空間中應用程式專屬目錄的檔案操作，可能明顯降低讀寫效能。</string>
-    <string name="fuse_bpf_block_all_title">FUSE BPF 相容性選項</string>
-    <string name="fuse_bpf_block_all_summary">保留此開關以維持相容性。目前版本中切換此選項不會改變攔截行為。</string>
+    <string name="external_recording_mode">專屬目錄記錄模式</string>
+    <string name="external_recording_balanced">平衡（建議）· 僅記錄目前使用者有有效儲存空間重新導向規則的應用程式</string>
+    <string name="external_recording_custom">自訂 · 僅記錄手動選取的應用程式</string>
+    <string name="external_recording_full">完整 · 記錄所有未停止記錄的應用程式，可能明顯降低讀寫效能</string>
+    <string name="external_recording_apps">選取要記錄的應用程式</string>
+    <string name="external_recording_count">納入 %1$d 個應用程式，另有 %2$d 個因已停止記錄而排除</string>
+    <string name="external_recording_picker">選取範圍適用於各使用者的同名套件。已停止記錄的應用程式優先排除。未選取任何應用程式時，不記錄專屬目錄。</string>
+    <string name="external_recording_upgrade">已保留原有的完整記錄，請選擇記錄模式</string>
     <string name="upsert_title">合併重複記錄</string>
     <string name="upsert_summary">同一應用程式對同一路徑執行相同操作時，更新現有記錄的時間，不再新增重複記錄。</string>
     <string name="storage_redirect_prompt">儲存重定向提示</string>

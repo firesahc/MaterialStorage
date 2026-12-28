@@ -114,8 +114,14 @@
     <string name="record_shared_storage_title">记录共享存储中的文件操作</string>
     <string name="record_external_app_specific_storage_title">记录应用专属目录的文件操作（实验性）</string>
     <string name="record_external_app_specific_storage_summary">通过 FUSE 记录外部存储中应用专属目录的文件操作，可能明显降低读写性能。</string>
-    <string name="fuse_bpf_block_all_title">FUSE BPF 兼容选项</string>
-    <string name="fuse_bpf_block_all_summary">此开关仅为兼容性保留，当前版本中切换它不会改变拦截行为。</string>
+    <string name="external_recording_mode">专属目录记录模式</string>
+    <string name="external_recording_balanced">平衡（推荐）· 仅记录当前用户有有效存储重定向规则的应用</string>
+    <string name="external_recording_custom">自定义 · 仅记录手动选择的应用</string>
+    <string name="external_recording_full">完整 · 记录所有未停止记录的应用，可能明显降低读写性能</string>
+    <string name="external_recording_apps">选择记录的应用</string>
+    <string name="external_recording_count">纳入 %1$d 个应用，另有 %2$d 个因已停止记录而排除</string>
+    <string name="external_recording_picker">选择对各用户的同名包生效。已停止记录的应用优先排除。不选择任何应用时，不记录专属目录。</string>
+    <string name="external_recording_upgrade">已保留原有的完整记录，请选择记录模式</string>
     <string name="upsert_title">合并重复记录</string>
     <string name="upsert_summary">同一应用对同一路径执行相同操作时，更新已有记录的时间，不再新增重复记录。</string>
     <string name="storage_redirect_prompt">存储重定向提示</string>

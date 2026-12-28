@@ -22,6 +22,24 @@ class LocalizedResourcesTest {
         }
     }
 
+    @Test fun externalRecordingUsesScopedSettingsOnlyWhereTheMasterSwitchExists() {
+        for (file in res.walkTopDown().filter { it.name == "service_more_options_preferences.xml" }) {
+            val nodes = parser.parse(file).getElementsByTagName("*")
+            val entries = (0 until nodes.length).map { nodes.item(it) as Element }
+            val master = "@string/record_external_app_specific_storage_key"
+            val keys = entries.map { it.getAttribute("android:key") }
+            check("@string/fuse_bpf_block_all_key" !in keys)
+            for (key in listOf("external_recording_mode", "external_recording_apps")) {
+                val scoped = entries.filter { it.getAttribute("android:key") == key }
+                assertEquals(file.path, if (master in keys) 1 else 0, scoped.size)
+                scoped.forEach {
+                    assertEquals(master, it.getAttribute("android:dependency"))
+                    assertEquals("false", it.getAttribute("android:persistent"))
+                }
+            }
+        }
+    }
+
     private fun strings(variant: String) = buildMap<String, Element> {
         for (file in res.resolve(variant).listFiles().orEmpty()) {
             if (file.extension != "xml" || file.name == "service_keys.xml") continue

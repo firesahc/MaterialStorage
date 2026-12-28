@@ -99,11 +99,19 @@
             android:title="@string/record_external_app_specific_storage_title"
             app:iconSpaceReserved="false" />
 
-        <SwitchPreferenceCompat
+        <Preference
             android:dependency="@string/record_external_app_specific_storage_key"
-            android:key="@string/fuse_bpf_block_all_key"
-            android:summary="@string/fuse_bpf_block_all_summary"
-            android:title="@string/fuse_bpf_block_all_title"
+            android:key="external_recording_mode"
+            android:persistent="false"
+            android:title="@string/external_recording_mode"
+            app:iconSpaceReserved="false" />
+
+        <Preference
+            android:dependency="@string/record_external_app_specific_storage_key"
+            android:key="external_recording_apps"
+            android:persistent="false"
+            android:title="@string/external_recording_apps"
+            app:isPreferenceVisible="false"
             app:iconSpaceReserved="false" />
 
         <SwitchPreferenceCompat

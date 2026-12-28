@@ -3,5 +3,5 @@
     <string name="behavior_pending">設定已儲存，等待儲存服務同步。</string>
     <string name="behavior_synced">設定已同步，部分應用程式的掛載狀態可能仍在更新。</string>
     <string name="behavior_partial">儲存服務已套用設定，媒體相容功能尚未確認同步。</string>
-    <string name="behavior_limited">設定已同步，部分系統監控可能繼續執行。</string>
+    <string name="behavior_limited">設定已同步。裝置已啟用 FUSE BPF，縮小記錄範圍後，部分應用程式可能仍無法恢復加速存取。</string>
 </resources>
