@@ -52,10 +52,7 @@ class PermissionsCategoryAdapter(
         }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-        if (position == 0) {
-            val binding = (holder as HeaderViewHolder).binding
-            return
-        }
+        if (position == 0) return
         val permission = permissions[position - 1]
         Log.d(
             "MC/Test",
@@ -79,12 +76,10 @@ class PermissionsCategoryAdapter(
         binding.title.setText(storagePermissionTranslations[permission]!!)
         val summary = grantResult?.let { checkPermissionResultTranslations[it] }
         if (grantResult == null || summary == null) {
-            viewModel.permissionToGrant.remove(permission)
             binding.summary.setText(R.string.editor_permission_unavailable)
             binding.root.setOnClickListener { notifyItemChanged(position) }
             return
         }
-        viewModel.permissionToGrant[permission] = grantResult
         binding.summary.setText(summary)
 
         val context = binding.root.context

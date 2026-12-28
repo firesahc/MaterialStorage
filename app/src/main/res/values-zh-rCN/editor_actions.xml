@@ -4,6 +4,7 @@
     <string name="editor_save_only">仅保存规则</string>
     <string name="editor_back">返回编辑</string>
     <string name="editor_skip_remount">不重新挂载并退出</string>
+    <string name="editor_permission_summary">手动更改权限立即生效。保存规则或重新挂载不会更改权限。权限不足时，应用可能无法读写部分文件。</string>
     <string name="editor_permission_unavailable">暂时无法读取权限状态，点按重试。</string>
     <string name="editor_permission_unknown">无法确认权限更改结果，请检查应用权限。</string>
     <string name="editor_clear_mount">清空草稿中的挂载规则</string>

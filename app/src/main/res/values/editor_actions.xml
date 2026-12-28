@@ -4,6 +4,7 @@
     <string name="editor_save_only">Save rules only</string>
     <string name="editor_back">Back to editing</string>
     <string name="editor_skip_remount">Exit without remounting</string>
+    <string name="editor_permission_summary">Permission changes take effect immediately. Saving rules or remounting does not change permissions. Missing permissions may limit file access.</string>
     <string name="editor_permission_unavailable">Permission status unavailable. Tap to retry.</string>
     <string name="editor_permission_unknown">Could not confirm the permission change. Check the app permissions.</string>
     <string name="editor_clear_mount">Clear mount rules in draft</string>

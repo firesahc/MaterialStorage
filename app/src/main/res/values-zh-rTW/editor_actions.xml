@@ -4,6 +4,7 @@
     <string name="editor_save_only">僅儲存規則</string>
     <string name="editor_back">返回編輯</string>
     <string name="editor_skip_remount">不重新掛載並離開</string>
+    <string name="editor_permission_summary">手動變更權限會立即生效。儲存規則或重新掛載不會變更權限。權限不足時，應用程式可能無法讀寫部分檔案。</string>
     <string name="editor_permission_unavailable">暫時無法讀取權限狀態，輕觸重試。</string>
     <string name="editor_permission_unknown">無法確認權限變更結果，請檢查應用程式權限。</string>
     <string name="editor_clear_mount">清空草稿中的掛載規則</string>

@@ -1,7 +1,6 @@
 package me.gm.cleaner.client.ui.storageredirect
 
 import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
 import android.os.Bundle
 import android.util.Log
 import android.view.LayoutInflater
@@ -524,8 +523,6 @@ class StorageRedirectFragment : BaseFragment() {
     ) {
         withConfirmedPackages { names ->
             val remount = mode == SAVE_AND_REMOUNT_AND_EXIT
-            val permissions = viewModel.permissionToGrant.toMap()
-            val app = args.pi.applicationInfo
             saving = viewLifecycleOwner.lifecycleScope.launch {
                 val warnings = mutableListOf<Int>()
                 val failure = withContext(Dispatchers.IO) {
@@ -557,19 +554,13 @@ class StorageRedirectFragment : BaseFragment() {
                     showSaveFeedback(failure + warnings)
                     return@launch
                 }
-                withContext(Dispatchers.IO) {
-                    permissions.forEach { (permission, grant) ->
-                        if (grant != PackageManager.PERMISSION_GRANTED &&
-                            (remount || viewModel.isRuntime(permission)) &&
-                            !viewModel.setPackagePermission(app, permission, true)
-                        ) warnings += R.string.editor_permission_unknown
-                    }
-                    if (remount && viewModel.runningStatus?.isNotEmpty() == true) {
-                        val requested = requestService {
+                if (remount && viewModel.runningStatus?.isNotEmpty() == true) {
+                    val requested = withContext(Dispatchers.IO) {
+                        requestService {
                             CleanerClient.service?.remount(names.processPackages.toTypedArray())
                         }
-                        if (!requested) warnings += R.string.editor_remount_unknown
                     }
+                    if (!requested) warnings += R.string.editor_remount_unknown
                 }
                 if (warnings.isNotEmpty()) showSaveFeedback(warnings.distinct())
                 findNavController().navigateUp()
