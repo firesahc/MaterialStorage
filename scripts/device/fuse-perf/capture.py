@@ -20,6 +20,18 @@ case "$media" in ''|*[!0-9]*) exit 11;; esac
 start() { sed 's/^.*) //' "/proc/$1/stat" | cut -d' ' -f20; }
 tasks() { ls "/proc/$1/task" | tr '\n' ' '; }
 fds() { ls -l "/proc/$media/fd" | awk '$NF=="/dev/fuse" {print $(NF-2)}' | sort -n | tr '\n' ' '; }
+# 直接挂载时工作线程可能整轮睡眠。只用同一次 syscall 快照中的 read 和 FD。
+idle_workers() {
+    for tid in "$@"; do
+        call=$(cat "/proc/$media/task/$tid/syscall" 2>/dev/null || true)
+        case "$call" in
+            "63 0x"*)
+                fd=${call#63 }
+                fd=${fd%% *}
+                case " $f " in *" $((fd)) "*) printf '%s ' "$tid";; esac;;
+        esac
+    done
+}
 a=$(start "$app")
 m=$(start "$media")
 f=$(fds)
@@ -38,11 +50,14 @@ cd "$instance"
 echo 0 > tracing_on
 echo 4096 > buffer_size_kb
 echo mono > trace_clock
-echo 1 > options/event-fork
+
 app_ids=$(tasks "$app")
 media_ids=$(tasks "$media")
 [ -n "$app_ids" ] && [ -n "$media_ids" ] || exit 16
-echo "$app_ids $media_ids" > set_event_pid
+# 合并为单次写入，避免 mksh 将带尾空格的 PID 列表拆成逐字符写入。
+echo $app_ids $media_ids > set_event_pid
+filtered=$(tr '\n' ' ' < set_event_pid)
+workers=$(idle_workers $media_ids)
 for ev in sys_enter sys_exit; do
     echo 'id == 63 || id == 66 || id == 79' > "events/raw_syscalls/$ev/filter"
     echo 1 > "events/raw_syscalls/$ev/enable"
@@ -50,9 +65,17 @@ done
 echo 1 > tracing_on
 sleep "$seconds"
 echo 0 > tracing_on
+media_end=$(tasks "$media")
+[ -n "$media_end" ] || exit 18
+workers_end=$(idle_workers $media_end)
 [ "$a" = "$(start "$app")" ] && [ "$m" = "$(start "$media")" ] && [ "$f" = "$(fds)" ] || exit 17
-echo "$app_ids $(tasks "$app")"
+echo "$app_ids"
 echo "$f"
+echo "$workers"
+echo "$workers_end"
+echo "$filtered"
+echo "$media_end"
+echo "$a $media $m"
 cat trace
 """
 
@@ -62,9 +85,14 @@ def capture(args):
               f"instance=mc_fuse_{secrets.token_hex(8)}\n" + SCRIPT)
     result = subprocess.run(
         ["adb", "-s", args.serial, "shell", "-T", "su", "-c", "sh"],
-        input=script.encode(), stdout=subprocess.PIPE, timeout=args.seconds + 60, check=True)
-    app, fds, trace = result.stdout.split(b"\n", 2)
-    meta = {"app": sorted(set(map(int, app.split()))), "fds": list(map(int, fds.split()))}
+        input=(script+"\nexit 0\n").encode(), stdout=subprocess.PIPE, timeout=args.seconds + 60, check=True)
+    *headers, trace = result.stdout.split(b"\n", 7)
+    app, fds, workers, workers_end, filtered, media_end, identity = (
+        list(map(int, line.split())) for line in headers)
+    start, media_pid, media_start = identity
+    meta = dict(app=app, fds=fds, workers=workers, workers_end=workers_end,
+                filtered=filtered, media_end=media_end, pid=args.pid, start=start,
+                media_pid=media_pid, media_start=media_start)
     if args.pid not in meta["app"] or not meta["fds"] or not trace.startswith(b"# tracer:"):
         raise ValueError("无效的探针或 FUSE 采集元数据")
     with args.out.open("xb") as dest:

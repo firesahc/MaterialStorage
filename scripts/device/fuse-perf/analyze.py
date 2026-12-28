@@ -41,7 +41,7 @@ def parse(lines):
             if not m:
                 raise ValueError("无法识别的 raw_syscalls 格式")
             tid, sec, usec, phase, nr, arg, ret = m.groups()
-            # 在 event-fork 打开后出生又结束的线程可能不在首尾 /proc 列表中。
+            # 从探针线程名核对单线程采样。
             if meta and re.fullmatch(r"mc-fuse-\d+", line[:m.start()]) and nr == "79":
                 probes.add(int(tid))
             if int(nr) in (STAT, READ, WRITEV):
@@ -51,6 +51,14 @@ def parse(lines):
         raise ValueError(f"缺少 ftrace 头或截断，预期 {expected} 行，实际 {seen}")
     if len(probes) > 1:
         raise ValueError("多工作线程负载不能按串行探针时序分段")
+    if "filtered" in meta:
+        if not probes or not probes.issubset(set(meta["app"]) & set(meta["filtered"])):
+            raise ValueError("未覆盖 mc-fuse 探针线程，请先启动延时负载再采集")
+        # 结束时新增的忙线程也可能处理过 FUSE 请求，无法用 syscall 快照排除。
+        uncovered = (set(meta["workers"]) | set(meta["workers_end"]) |
+                     set(meta["media_end"])) - set(meta["filtered"])
+        if uncovered:
+            raise ValueError(f"MediaProvider 有未覆盖线程 {sorted(uncovered)}，请预热后重采")
     if probes:
         meta["app"].extend(probes)
         meta["probe"] = probes.pop()
@@ -112,6 +120,8 @@ def analyze(lines, pid=None):
     fds = set(meta.get("fds", []))
     workers = {t for _, t, n, enter, fd in events if t != pid and t not in app
                and enter and n in (READ, WRITEV) and (not fds or fd in fds)}
+    workers.update(meta.get("workers", []))
+    workers.update(meta.get("workers_end", []))
     if not workers:
         raise ValueError("没有可验证的工作线程，不能将缺失采集解释为无请求")
     start, rows, totals, samples = None, [], [], []
@@ -146,6 +156,8 @@ def analyze(lines, pid=None):
                    no_read=no_read, four_reads=four_reads, strict=len(samples),
                    total_us=quantiles(totals),
                    strict_us={k: quantiles(col) for k, col in zip(COLUMNS, zip(*samples))})
+    if "filtered" in meta:
+        summary["processes"] = {k: meta[k] for k in ("pid", "start", "media_pid", "media_start")}
     return summary, samples
 
 

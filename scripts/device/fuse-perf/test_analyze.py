@@ -1,5 +1,8 @@
 """python -B -m unittest discover -s scripts/device/fuse-perf"""
+import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import analyze
@@ -67,6 +70,25 @@ class AnalyzeTest(unittest.TestCase):
         self.assertEqual(report["no_read"], 1)
         self.assertFalse(strict)
 
+    def test_idle_workers_and_filter_coverage(self):
+        lines = [line.replace("thread-x-102", "mc-fuse-0-102")
+                 for line in trace([sample()[0], sample()[-1]])]
+        meta = dict(app=[101, 102], fds=[158], workers=[300], workers_end=[301],
+                    filtered=[101, 102, 201, 300, 301], media_end=[201, 300, 301],
+                    pid=101, start=123, media_pid=201, media_start=42)
+
+        def analyze_with(**changes):
+            return analyze.analyze(["# mc-fuse " + json.dumps({**meta, **changes}), *lines[1:]])[0]
+
+        report = analyze_with()
+        self.assertEqual(report["workers"], [300, 301])
+        self.assertEqual(report["processes"]["media_start"], 42)
+        self.assertEqual(report["no_read"], 1)
+        for change in (dict(filtered=[101, 201, 300, 301]), dict(workers=[299]),
+                       dict(workers_end=[302]), dict(media_end=[201, 300, 301, 303])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                analyze_with(**change)
+
     def test_no_false_success_on_corruption(self):
         lines = list(trace(sample()))
         for corrupt in [lines[:-1], ["# LOST 2 EVENTS", *lines],
@@ -80,6 +102,20 @@ class AnalyzeTest(unittest.TestCase):
         with patch("sys.argv", argv), patch("capture.subprocess.run") as run, patch("builtins.print"):
             capture.main()
             run.assert_not_called()
+
+    def test_capture_idle_round_trip(self):
+        rows = [sample()[0], sample()[-1]]
+        body = "\n".join(list(trace(rows))[1:]).replace("thread-x-102", "mc-fuse-0-102")
+        with tempfile.TemporaryDirectory() as temp, patch("capture.subprocess.run") as run:
+            dest = Path(temp) / "idle.trace"
+            run.return_value.stdout = ("101 102 \n158 \n300 \n\n101 102 201 300 \n201 300 \n"
+                                       "123 201 42\n# tracer: nop\n" + body).encode()
+            argv = ["capture.py", "--serial", "test", "--pid", "101", "--out", str(dest), "--execute"]
+            with patch("sys.argv", argv):
+                capture.main()
+            report, _ = analyze.analyze(dest.read_text(encoding="utf-8").splitlines())
+            self.assertEqual(report["workers"], [300])
+            self.assertEqual(report["no_read"], 1)
 
 
 if __name__ == "__main__":
