@@ -37,6 +37,16 @@ static int race_mkdir(int parent, const char *name, mode_t mode) {
     return mkdirat(parent, name, mode);
 }
 
+static int race_stat(int parent, const char *name, struct stat *s, int flags) {
+    const auto result = fstatat(parent, name, s, flags);
+    if (result == 0 && strcmp(name, "replaced") == 0) {
+        assert(renameat(parent, name, parent, "original") == 0);
+        assert(mkdirat(parent, name, 0700) == 0);
+    }
+    return result;
+}
+
+#define fstatat race_stat
 #define mkdirat race_mkdir
 #define fchown observe_chown
 #define fchmod observe_chmod
@@ -44,6 +54,7 @@ static int race_mkdir(int parent, const char *name, mode_t mode) {
 #undef fchmod
 #undef fchown
 #undef mkdirat
+#undef fstatat
 
 static struct stat metadata(const char *path) {
     struct stat s{};
@@ -71,6 +82,8 @@ int main() {
     assert(mkfifo("fifo", 0600) == 0);
     assert(!prepare("fifo") && !prepare("fifo/leaf"));
     assert(!prepare("blocked/leaf") && errno == EACCES);
+    assert(!prepare("replaced") && errno == ESTALE);
+    assert((metadata("replaced").st_mode & 07777) == 0700);
     assert(!prepare("../escape"));
     std::string volume, relative;
     const auto project = [&](const char *path) {
@@ -108,7 +121,7 @@ int main() {
     assert(unlink("link") == 0 && unlink("fifo") == 0);
     for (auto path : {"existing/parent/child", "existing/parent", "existing", "concurrent",
                       "Android/data/pkg", "Android/data", "Android/obb/pkg", "Android/obb",
-                      "Android", "denied"}) assert(rmdir(path) == 0);
+                      "Android", "denied", "original", "replaced"}) assert(rmdir(path) == 0);
     assert(chdir("/") == 0 && rmdir(root) == 0);
     puts("prepare_directory_test passed");
 }

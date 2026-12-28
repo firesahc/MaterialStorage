@@ -39,12 +39,7 @@ namespace FileUtils {
         constexpr int kDirectory = O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;
         constexpr mode_t kMode = 02771;
 
-        bool same_directory(int parent, const char *name, int fd, struct stat &opened) {
-            struct stat entry{};
-            if (TEMP_FAILURE_RETRY(fstat(fd, &opened)) != 0 ||
-                TEMP_FAILURE_RETRY(fstatat(parent, name, &entry, AT_SYMLINK_NOFOLLOW)) != 0) {
-                return false;
-            }
+        bool same_directory(const struct stat &entry, const struct stat &opened) {
             if (S_ISDIR(entry.st_mode) && entry.st_dev == opened.st_dev &&
                 entry.st_ino == opened.st_ino) return true;
             errno = ESTALE;
@@ -52,10 +47,10 @@ namespace FileUtils {
         }
 
         // 仅在 mkdirat 成功后调用。所有属性操作绑定到 fd，不再按路径修改。
-        bool initialize_directory(int parent, const char *name, int fd, uid_t uid, gid_t gid) {
+        bool initialize_directory(int fd, const struct stat &created, uid_t uid, gid_t gid) {
             struct stat opened{};
             struct statfs fs{};
-            if (!same_directory(parent, name, fd, opened) ||
+            if (TEMP_FAILURE_RETRY(fstat(fd, &opened)) != 0 || !same_directory(created, opened) ||
                 TEMP_FAILURE_RETRY(fstatfs(fd, &fs)) != 0) return false;
             // FUSE/sdcardfs 合成权限，Android/data、obb 下还可能是直挂的 f2fs。
             constexpr unsigned long kSdcardFs = 0x5dca2df5;
@@ -64,9 +59,8 @@ namespace FileUtils {
                 errno = ESTALE;
                 return false;
             }
-            if (TEMP_FAILURE_RETRY(fchown(fd, uid, gid)) != 0 ||
-                TEMP_FAILURE_RETRY(fchmod(fd, kMode)) != 0) return false;
-            return same_directory(parent, name, fd, opened);
+            return TEMP_FAILURE_RETRY(fchown(fd, uid, gid)) == 0 &&
+                   TEMP_FAILURE_RETRY(fchmod(fd, kMode)) == 0;
         }
 
         bool prepare_dir(const std::string &root, const std::string &relative,
@@ -89,6 +83,9 @@ namespace FileUtils {
                     if (errno != ENOENT) return false;
                     const bool created = TEMP_FAILURE_RETRY(mkdirat(parent, name.c_str(), kMode)) == 0;
                     if (!created && errno != EEXIST) return false;
+                    struct stat entry{};
+                    if (created && TEMP_FAILURE_RETRY(fstatat(parent, name.c_str(), &entry,
+                                                              AT_SYMLINK_NOFOLLOW)) != 0) return false;
                     // 并发 EEXIST 只复核类型，不能认领或初始化别人的目录。
                     next.reset(TEMP_FAILURE_RETRY(openat(parent, name.c_str(),
                                                         (created ? O_RDONLY : O_PATH) | kDirectory)));
@@ -100,10 +97,14 @@ namespace FileUtils {
                         const uid_t uid = data || obb ? appUid : AID_MEDIA_RW;
                         const gid_t gid = sdcardFs ? AID_MEDIA_RW : data ? AID_EXT_DATA_RW :
                                           obb ? AID_EXT_OBB_RW : AID_MEDIA_RW;
-                        if (!initialize_directory(parent, name.c_str(), next.get(), uid, gid)) {
+                        if (!initialize_directory(next.get(), entry, uid, gid)) {
                             LOGE("Failed to initialize directory %s: %s", path.c_str(), strerror(errno));
                             return false;
                         }
+                        struct stat after{};
+                        if (TEMP_FAILURE_RETRY(fstatat(parent, name.c_str(), &after,
+                                                       AT_SYMLINK_NOFOLLOW)) != 0 ||
+                            !same_directory(entry, after)) return false;
                     }
                 }
                 if (end == std::string::npos) return true;
