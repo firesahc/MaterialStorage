@@ -50,6 +50,8 @@ class LayerOrchestrator(
                 ObserverManager.getObserver(BaseProcessObserver::class.java)
                     ?.requeueFailedMounts()
             }
+            runCatching { server.vfsLayerController.retryRecording() }
+                .onFailure { Log.w(TAG, "Recording mount retry pending", it) }
             statusAggregator.publishStatusSnapshot()
         }
     }

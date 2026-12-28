@@ -87,6 +87,21 @@ class RecoveredStartTest {
         assertFalse(RecoveredStart.needed(pkg, 999, denied, false))
     }
 
+    @Test fun recordOnlyUsesTheSameModeAndUserAsRemount() {
+        val custom = RuntimeBehaviorPolicy(
+            recordSharedStorage = true, recordExternalAppSpecificStorage = true,
+            externalRecordingMode = "custom", externalRecordingPackages = setOf(pkg),
+        )
+        val active = RedirectPolicySnapshot(behavior = custom)
+        assertTrue(RecoveredStart.needed(pkg, 999, active, false))
+        assertFalse(RecoveredStart.needed("other", 999, active, false))
+        val balanced = active.copy(behavior = custom.copy(
+            externalRecordingMode = "balanced", redirectUsers = mapOf(pkg to setOf(999)),
+        ))
+        assertTrue(RecoveredStart.needed(pkg, 999, balanced, false))
+        assertFalse(RecoveredStart.needed(pkg, 0, balanced, false))
+    }
+
     @Test fun onlyCurrentUsersRedirectPlanQualifies() {
         val rules = listOf(RedirectRule("/storage/emulated/999/a", "/storage/emulated/999/b"))
         val policy = RedirectPolicySnapshot(storage = RuntimeStoragePolicy(

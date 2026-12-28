@@ -35,6 +35,7 @@ object BehaviorSettings {
     val ready = initialized.asStateFlow()
     private lateinit var app: Application
     private var notifyRevision: String? = null
+    private var reloadPreferences = false
 
     fun initialize(application: Application) {
         app = application
@@ -49,7 +50,15 @@ object BehaviorSettings {
                     if (notifyRevision == revision) toast(R.string.behavior_pending)
                     return@collectLatest
                 }
-                val probe = BinderProbe { connection.remote.applyBehaviorSettings(revision) }
+                // 首次启用时，服务必须先重读传统偏好，再确认模式对应的挂载与 Hook 代次。
+                var reload = reloadPreferences
+                val probe = BinderProbe {
+                    if (reload) {
+                        connection.remote.notifyPreferencesChanged()
+                        reload = false
+                    }
+                    connection.remote.applyBehaviorSettings(revision)
+                }
                 var result = FileSystemRecordContract.SYNC_PENDING
                 for (backoff in listOf(0L, 750L, 3000L)) {
                     delay(backoff)
@@ -66,7 +75,10 @@ object BehaviorSettings {
                         FileSystemRecordContract.SERVER_APPLIED -> R.string.behavior_partial
                         else -> R.string.behavior_pending
                     })
-                    if (result != FileSystemRecordContract.SYNC_PENDING) notifyRevision = null
+                    if (result != FileSystemRecordContract.SYNC_PENDING) {
+                        notifyRevision = null
+                        reloadPreferences = false
+                    }
                 }
             }
         }
@@ -84,6 +96,7 @@ object BehaviorSettings {
         transform: (BehaviorConfig) -> BehaviorConfig,
         success: () -> Unit = {},
         initializing: Boolean = false,
+        enableExternal: Boolean = false,
     ) {
         scope.launch {
             writes.withLock {
@@ -101,7 +114,9 @@ object BehaviorSettings {
                     })
                     return@launch
                 }
-                if (!initializing && previous.behaviorRevision != next.behaviorRevision) {
+                val enabled = !enableExternal || enableExternalRecording()
+                if (!enabled) toast(R.string.behavior_write_failed)
+                if (!initializing && enabled && previous.behaviorRevision != next.behaviorRevision) {
                     notifyRevision = next.behaviorRevision
                 }
                 current.value = next
@@ -131,6 +146,28 @@ object BehaviorSettings {
                 Kind.PROMPT -> config.copy(suppressedPromptPackages = apply(config.suppressedPromptPackages))
             }
         }, onSuccess)
+    }
+
+    /** 模式与名单同一次写入，同时保留其他页面已提交的停录、提示和显示设置。 */
+    fun saveExternalRecording(
+        mode: String, packages: Set<String>?, enable: Boolean,
+    ) = commit({ config ->
+        config.copy(
+            externalRecordingMode = mode,
+            externalRecordingPackages = packages ?: config.externalRecordingPackages,
+        )
+    }, enableExternal = enable)
+
+    // 首次启用必须等明确的范围落盘，不能让运行时先读到旧版的完整模式。
+    private suspend fun enableExternalRecording(): Boolean {
+        val key = app.getString(R.string.record_external_app_specific_storage_key)
+        return withContext(Dispatchers.IO) {
+            val prefs = ServicePreferences.preferences
+            if (!ServicePreferences.recordSharedStorage) return@withContext false
+            prefs.edit().putBoolean(key, true).commit().also {
+                if (!it) prefs.edit().putBoolean(key, false).commit()
+            }
+        }.also { if (it) reloadPreferences = true }
     }
 
     fun undoHide(packageName: String, expected: BehaviorConfig) = commit({ config ->
@@ -163,6 +200,7 @@ object BehaviorSettings {
     fun removePackages(packages: Set<String>) = commit({ config ->
         config.copy(
             hiddenRecordPackages = config.hiddenRecordPackages - packages,
+            externalRecordingPackages = config.externalRecordingPackages - packages,
             recordingExcludedPackages = config.recordingExcludedPackages - packages,
             suppressedPromptPackages = config.suppressedPromptPackages - packages,
         )

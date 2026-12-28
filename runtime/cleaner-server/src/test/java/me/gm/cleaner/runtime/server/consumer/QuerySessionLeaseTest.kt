@@ -46,4 +46,17 @@ class QuerySessionLeaseTest {
         assertFalse(mayReleaseLeaseDirectory(lease.path, emptySet(), null))
         assertTrue(mayReleaseLeaseDirectory(lease.path, emptySet(), emptySet()))
     }
+
+    @Test fun balancedLeasesRetireWhenTheLastRuleForTheirOwnUserDisappears() {
+        val policy = RuntimeBehaviorPolicy(
+            recordExternalAppSpecificStorage = true, externalRecordingMode = "balanced",
+            redirectUsers = mapOf("a" to setOf(999)),
+        )
+        val clone = lease.copy(uid = 99912345)
+        assertFalse(lease.allowed(policy, listOf("a")))
+        assertTrue(lease.retired(policy, 99, "/dst"))
+        assertTrue(clone.allowed(policy, listOf("a")))
+        assertFalse(clone.retired(policy, 99, "/dst"))
+        assertTrue(clone.retired(policy.copy(redirectUsers = emptyMap()), 99, "/dst"))
+    }
 }

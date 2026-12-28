@@ -102,11 +102,14 @@ object MediaProviderHookGateway {
         }.getOrDefault(0L)
 
     fun behaviorConfirmed(revision: String, epoch: String, generation: Long): Boolean = runCatching {
-        val status = JSONObject(nativeHookStatusJson()).getJSONObject("policyCache")
-        status.optBoolean("splitBehaviorSupported") &&
+        val root = JSONObject(nativeHookStatusJson())
+        val status = root.getJSONObject("policyCache")
+        status.optBoolean("splitBehaviorSupported") && status.optBoolean("externalRecordingScopeSupported") &&
             status.optString("behaviorAppliedRevision") == revision &&
             status.optString("redirectAppliedPublisherEpoch") == epoch &&
-            status.optLong("redirectAppliedGeneration") >= generation
+            status.optLong("redirectAppliedGeneration") >= generation &&
+            (!root.getJSONObject("native").getBoolean("fuseAvailable") ||
+                nativeRecordingConfirmed(root.getJSONObject("policy"), epoch, status.getLong("redirectAppliedGeneration")))
     }.getOrDefault(false)
 
     fun nativeHookStatusJson(): String =
@@ -176,3 +179,7 @@ object MediaProviderHookGateway {
         CleanerHooksClient.onDestroy()
     }
 }
+
+internal fun nativeRecordingConfirmed(policy: JSONObject, epoch: String, generation: Long): Boolean =
+    policy.optBoolean("lastApplySuccess") && policy.optString("appliedPublisherEpoch") == epoch &&
+        policy.optLong("mountPointsGeneration", -1L) == generation

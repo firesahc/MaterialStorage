@@ -648,10 +648,47 @@ static void terminate_target_if_same(pid_t pid, uid_t uid, unsigned long long ex
     record("signal_failed", false, errno);
 }
 
-/// 将 /storage 整体重建为该 user 的 baseline 视图：
-/// lazy detach 携带全部子挂载脱离后，以 bind|REC 重挂用户视图。
-/// 回滚的"命令成功"不等于"视图已一致"（MNT_DETACH 异步回收），
-/// 调用方必须把 dataRestriction 类修改保守地视为污染。
+// 只识别当前用户同一 FUSE 卷的可逆叠挂。未知布局不操作源挂载。
+enum class RecordingSource { ORIGINAL, OVERLAY, ABSENT, UNKNOWN };
+
+static RecordingSource recording_source(const std::string &target, uid_t user) {
+    FILE *info = fopen("/proc/self/mountinfo", "re");
+    if (!info) return RecordingSource::UNKNOWN;
+    const auto volume = StringPrintf("/mnt/user/%d/emulated", user);
+    const auto root = StringPrintf("/%d/Android/data", user);
+    int lower = -1, upperParent = -2, count = 0;
+    std::string fuseDevice, overlayDevice;
+    char *line = nullptr;
+    size_t length = 0;
+    while (getline(&line, &length, info) >= 0) {
+        if (!strstr(line, volume.c_str())) continue;
+        int id, parent;
+        char path[128], source[128], device[32];
+        if (sscanf(line, "%d %d %31s %127s %127s", &id, &parent, device, source, path) != 5) continue;
+        const bool fuse = strstr(line, " - fuse /dev/fuse ") != nullptr;
+        if (volume == path && fuse) fuseDevice = device;
+        if (target != path) continue;
+        ++count;
+        if (fuse && root == source) {
+            upperParent = parent;
+            overlayDevice = device;
+        } else if ((strstr(line, " - f2fs ") || strstr(line, " - ext4 ")) &&
+                   (root == source || "/media" + root == source)) {
+            lower = id;
+        }
+    }
+    const bool complete = feof(info) && !ferror(info);
+    free(line);
+    fclose(info);
+    if (!complete) return RecordingSource::UNKNOWN;
+    if (count == 0) return RecordingSource::ABSENT;
+    if (lower > 0 && count == 1) return RecordingSource::ORIGINAL;
+    if (lower > 0 && count == 2 && lower == upperParent && overlayDevice == fuseDevice)
+        return RecordingSource::OVERLAY;
+    return RecordingSource::UNKNOWN;
+}
+
+/// 从用户源视图重建 /storage，保留原挂载子树。
 static MountStatus restore_storage_baseline(bool useSdcardFs, const std::string &storage,
                                             const std::string &storageSource,
                                             const std::string &userSource) {
@@ -801,7 +838,22 @@ namespace Mount {
         }
 #ifdef REMOUNT_STORAGE
         write_mount_progress(sock, MountPhase::NAMESPACE_ENTERED);
+        const std::string androidDataFuseDir = StringPrintf(
+                "/mnt/user/%d/emulated/%d/Android/data"_iobfs.c_str(), user_id, user_id);
+        // 必须先恢复源视图，再递归复制 /mnt/user。重复启用不叠加新的覆盖层。
+        const auto recording = useSdcardFs || fuseBypass ? RecordingSource::ABSENT
+                : recording_source(androidDataFuseDir, user_id);
+        if (recording == RecordingSource::UNKNOWN && unmountDataRestriction) {
+            fail_child(sock, "recording_source_unknown", EINVAL, -1, nullptr,
+                       androidDataFuseDir.c_str(), MountPhase::NAMESPACE_ENTERED);
+        }
         write_mount_progress(sock, MountPhase::MUTATING_BASELINE);
+        const bool overlay = recording == RecordingSource::OVERLAY;
+        if (overlay && !unmountDataRestriction &&
+            TEMP_FAILURE_RETRY(umount2(androidDataFuseDir.c_str(), UMOUNT_NOFOLLOW | MNT_DETACH))) {
+            fail_child(sock, "restore_recording_source", errno, -1, nullptr,
+                       androidDataFuseDir.c_str(), MountPhase::MUTATING_BASELINE);
+        }
         const auto baseline = restore_storage_baseline(
                 useSdcardFs, storage, storageSource, userSource);
         if (baseline.ok != 0) {
@@ -821,15 +873,10 @@ namespace Mount {
         }
         write_mount_progress(sock, MountPhase::BASELINE_READY);
 
-        // 变异阶段副作用跟踪：回滚按标记撤销已产生的效果；
-        // dataRestrictionModified 一旦置位即保守判定 namespace 已脏
-        // （MNT_DETACH 异步回收，命令成功不代表视图一致）。
-        bool dataBypassMounted = false;
+        // 变异阶段按标记撤销源路径覆盖，再重建 /storage。
+        bool dataOverlayMounted = false;
         bool obbBypassMounted = false;
-        bool dataRestrictionModified = false;
 
-        const std::string androidDataFuseDir = StringPrintf(
-                "/mnt/user/%d/emulated/%d/Android/data"_iobfs.c_str(), user_id, user_id);
         const std::string androidObbFuseDir = StringPrintf(
                 "/mnt/user/%d/emulated/%d/Android/obb"_iobfs.c_str(), user_id, user_id);
 
@@ -840,7 +887,7 @@ namespace Mount {
             // P0：bypass 卸载返回值不可丢弃。EBUSY 残留而后续 baseline 恰成功时，
             // rollback.ok==0 会掩盖残留导致 dirty=false 误判干净。
             bool bypassCleanupFailed = false;
-            if (dataBypassMounted) {
+            if (dataOverlayMounted) {
                 if (TEMP_FAILURE_RETRY(
                         umount2(androidDataFuseDir.c_str(), UMOUNT_NOFOLLOW | MNT_DETACH)) != 0 &&
                     errno != EINVAL && errno != ENOENT) {
@@ -862,7 +909,7 @@ namespace Mount {
                 LOGE("Rollback failed after %s at %s: %s"_iobfs.c_str(), stage,
                      rollback.stage, strerror(rollback.err));
             }
-            const bool namespace_dirty = dataRestrictionModified || rollback.ok != 0 || bypassCleanupFailed;
+            const bool namespace_dirty = rollback.ok != 0 || bypassCleanupFailed;
             if (namespace_dirty) {
                 fail_child(sock, "namespace_rollback_failed",
                            rollback.ok != 0 ? rollback.err : err,
@@ -875,27 +922,21 @@ namespace Mount {
         // some little tricks on the system with FUSE enabled
         if (!useSdcardFs) {
             // unmount /Android/data to intercept filesystem operations in app-specific dir.
-            if (unmountDataRestriction) {
-                // FUSE 限制挂载日常必 busy，普通 umount 必然 EBUSY；
-                // 与回滚路径一致用 DETACH（异步回收语义已在回滚处论证）。
-                if (TEMP_FAILURE_RETRY(
-                        umount2(androidDataFuseDir.c_str(), UMOUNT_NOFOLLOW | MNT_DETACH)) == 0) {
-                    dataRestrictionModified = true;
-                } else if (errno != EINVAL && errno != ENOENT) {
-                    const int error = errno;
-                    LOGE("Failed to unmount fuseDataDir: %s"_iobfs.c_str(), strerror(errno));
-                    rollback_and_fail("unmount_data_restriction_fuse", error, -1,
-                                      nullptr, androidDataFuseDir.c_str());
-                }
+            if (unmountDataRestriction && recording == RecordingSource::ORIGINAL) {
                 const std::string androidDataDir = StringPrintf(
                         "/storage/emulated/%d/Android/data"_iobfs.c_str(), user_id);
+                // 只移除 /storage 副本中的直挂。用露出的 FUSE 目录覆盖源路径，
+                // 保留该进程原有的下层挂载及其隔离属性，关闭时只需弹出覆盖层。
                 if (TEMP_FAILURE_RETRY(
                         umount2(androidDataDir.c_str(), UMOUNT_NOFOLLOW | MNT_DETACH)) == 0) {
-                    dataRestrictionModified = true;
-                } else if (errno != EINVAL && errno != ENOENT) {
-                    const int error = errno;
-                    LOGE("Failed to unmount androidDataDir: %s"_iobfs.c_str(), strerror(errno));
-                    rollback_and_fail("unmount_data_restriction_storage", error, -1,
+                    if (TEMP_FAILURE_RETRY(mount(androidDataDir.c_str(), androidDataFuseDir.c_str(),
+                                                 nullptr, MS_BIND, nullptr))) {
+                        rollback_and_fail("recording_source_overlay", errno, -1,
+                                          androidDataDir.c_str(), androidDataFuseDir.c_str());
+                    }
+                    dataOverlayMounted = true;
+                } else {
+                    rollback_and_fail("unmount_data_restriction_storage", errno, -1,
                                       nullptr, androidDataDir.c_str());
                 }
             }
@@ -911,7 +952,7 @@ namespace Mount {
                                       androidDataSourceDir.c_str(),
                                       androidDataFuseDir.c_str());
                 }
-                dataBypassMounted = true;
+                dataOverlayMounted = true;
                 const std::string androidObbSourceDir = StringPrintf(
                         "/data/media/%d/Android/obb"_iobfs.c_str(), user_id);
                 if (TEMP_FAILURE_RETRY(

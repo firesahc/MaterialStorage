@@ -142,7 +142,7 @@ class Mounter {
         val userId = uid.toUserId()
         val policy = selectedPolicy ?: VfsRuntimePolicy.currentPolicy()
         val plan = VfsRuntimePolicy.getMountPlan(packageName, userId, policy)
-        val recordViaMount = !isFuseBpfEnabled && policy.behavior.shouldRecordExternal(packageName)
+        val recordViaMount = !isFuseBpfEnabled && policy.behavior.shouldRecordExternal(packageName, userId)
         if (recovery != null && !recovery.userActive()) return false
         // 新启动无需空挂载。主动重挂载仍需空计划，以恢复旧 namespace。
         if ((awaitApp || recovery != null) && plan?.isEmpty() != false && !recordViaMount) return false
@@ -165,6 +165,10 @@ class Mounter {
             )
             Log.i("MC_REDIRECT", "[Mounter] bindMount result=${result.success} " +
                     "pkg=$packageName pid=$pid detail=${result.reason}")
+            if (result.success) {
+                // 仅记录的进程也持有可逆覆盖，停止服务时同样需要还原。
+                if (recordViaMount) pidRecords.put(packageName, key) else pidRecords.remove(packageName, key)
+            }
             return handleBindMountResultLocked(packageName, key, result, planHash, recovery)
         }
 
@@ -494,7 +498,11 @@ class Mounter {
         }
     }
 
-    private fun remountLocked(procList: List<VerifiedProcess>) {
+    internal fun reconcileOne(info: ActivityManager.RunningAppProcessInfo, key: ProcessKey): Boolean =
+        synchronized(lock) { key in remountLocked(listOf(info to key)) }
+
+    private fun remountLocked(procList: List<VerifiedProcess>): Set<ProcessKey> {
+        val applied = mutableSetOf<ProcessKey>()
         val current = procList.filter { (_, key) ->
             ProcessSample.read(key.pid, key.uid) == ProcessSample.Live(key)
         }
@@ -515,7 +523,7 @@ class Mounter {
                         plan.sources.zip(plan.targets)
                     }
                 },
-                shouldUnmountDataRestriction = { !isFuseBpfEnabled && policy.behavior.shouldRecordExternal(it) },
+                shouldUnmountDataRestriction = { !isFuseBpfEnabled && policy.behavior.shouldRecordExternal(it, userId) },
             )
             when (selection) {
                 ProcessMountSelectionPolicy.Selection.None -> Unit
@@ -528,6 +536,7 @@ class Mounter {
                         clearProcessPackageStateLocked(packageName, key)
                     }
                     if (bindMountLocked(selection.packageName, key, selectedPolicy = policy)) {
+                        applied.add(key)
                         // 等价包与代表包共享同一 namespace，登记相同的 pid 与目录。
                         equivalentPackages.forEach { packageName ->
                             val plan = VfsRuntimePolicy.getMountPlan(packageName, userId, policy)
@@ -541,6 +550,7 @@ class Mounter {
                 }
             }
         }
+        return applied
     }
 
     /** 清理等价包在该进程上的状态登记；目录登记由统一的 removeMountDirsLocked 管理。 */

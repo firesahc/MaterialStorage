@@ -47,12 +47,13 @@ class VfsLayerController {
     }
 
     fun onStorageMounted(vol: VolumeInfo, isPrimary: Boolean, isJustMounted: Boolean) {
+        val mountUserId = StorageEventListenerDelegate.getMountUserId(vol)
+        if (mountUserId < 0 || (!isJustMounted && vol.state != VolumeInfo.STATE_MOUNTED)) return
         if (isPrimary) {
             RuntimeFileUtils.setExternalStorageDir(File(vol.path, "0"))
         }
         val observer = ObserverManager.getObserver(BaseProcessObserver::class.java)
         if (observer != null) {
-            val mountUserId = StorageEventListenerDelegate.getMountUserId(vol)
             observer.mountedStorage.add(mountUserId)
             if (isJustMounted) {
                 if (isPrimary) {
@@ -62,6 +63,14 @@ class VfsLayerController {
                 }
             } else if (isPrimary) {
                 observer.recordAll()
+            }
+            val capabilities = VfsRuntimePolicy.currentCapabilities()
+            if (capabilities.fuseAvailable && !capabilities.isFuseBpfEnabled) {
+                // 由原有后台重试队列复核存量进程，不能在存储回调线程逐个操作挂载。
+                VfsRuntimePolicy.currentPolicy()
+                VfsRuntimePolicy.recheckRecordingUser(mountUserId)
+                retryAfter = 0L
+                retryRecording()
             }
         }
         if (isPrimary && observer != null && observer.isFuseBpfEnabled()) {
@@ -75,9 +84,58 @@ class VfsLayerController {
         observer.mountedStorage.remove(mountUserId)
     }
 
-    fun reconcileRecording(packages: Set<String>) {
-        checkNotNull(ObserverManager.getObserver(BaseProcessObserver::class.java))
-            .reconcileRecording(packages)
+    private var lastAttempt: RecordingMountChanges.Change? = null
+    private var attempts = 0
+    @Volatile private var retryAfter = Long.MAX_VALUE
+    private val retryQueued = java.util.concurrent.atomic.AtomicBoolean()
+
+    fun retryRecording() {
+        if (android.os.SystemClock.elapsedRealtime() < retryAfter ||
+            !retryQueued.compareAndSet(false, true)) return
+        // 心跳只投递，避免消费线程等待配置刷新和整批挂载。
+        java.util.concurrent.ForkJoinPool.commonPool().execute {
+            try {
+                synchronized(this) {
+                    if (android.os.SystemClock.elapsedRealtime() >= retryAfter &&
+                        VfsRuntimePolicy.recordingChange() != null) {
+                        reconcileRecording(emptySet())
+                    }
+                }
+            } catch (failure: Exception) {
+                android.util.Log.w("MC_REDIRECT", "Recording mount retry failed", failure)
+            } finally {
+                retryQueued.set(false)
+            }
+        }
+    }
+
+    @Synchronized
+    fun reconcileRecording(redirects: Set<String>): Boolean {
+        val change = VfsRuntimePolicy.recordingChange()
+        val platform = VfsRuntimePolicy.currentCapabilities()
+        if (change == null || !platform.fuseAvailable || platform.isFuseBpfEnabled) {
+            if (redirects.isNotEmpty()) remount(redirects.toTypedArray())
+        } else {
+            if (lastAttempt !== change) attempts = 0
+            lastAttempt = change
+            retryAfter = if (++attempts >= 4) Long.MAX_VALUE else android.os.SystemClock.elapsedRealtime() + when (attempts) {
+                1 -> 2000L
+                2 -> 5000L
+                else -> 15000L
+            }
+            val observer = checkNotNull(ObserverManager.getObserver(BaseProcessObserver::class.java))
+            if (!observer.reconcileRecording(change, redirects, platform.mediaProviderPackageName)) {
+                android.util.Log.w("MC_REDIRECT", "Recording mounts pending attempt=$attempts")
+                return false
+            }
+        }
+        if (change != null) VfsRuntimePolicy.acknowledgeRecording(change)
+        retryAfter = Long.MAX_VALUE
+        lastAttempt = null
+        // 挂卷回调可能与上一轮复核并发，不能覆盖新任务的唤醒时间。
+        if (VfsRuntimePolicy.recordingChange() == null) return true
+        retryAfter = 0L
+        return false
     }
 
     fun remount(packageNames: Array<String>) {
@@ -246,6 +304,7 @@ class VfsLayerController {
                 },
                 metrics = mapOf(
                     "started" to "true",
+                    "recordingMountPending" to (VfsRuntimePolicy.recordingChange() != null).toString(),
                     "configuredPackages" to VfsRuntimePolicy
                         .getStorageRedirectPackages()
                         .size

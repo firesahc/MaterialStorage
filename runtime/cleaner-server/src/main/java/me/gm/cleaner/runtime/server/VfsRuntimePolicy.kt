@@ -17,18 +17,18 @@ object VfsRuntimePolicy {
     @Volatile
     private var policySnapshot: RedirectPolicySnapshot? = null
 
-    // 其他策略刷新也可能已投影新名单，保留尚未协调的变化至行为同步入口。
-    private val pendingRecordMounts = linkedSetOf<String>()
+    // 刷新可能来自多个入口，只在挂载协调完成后推进已处理的记录策略。
+    private val recordingChanges = RecordingMountChanges()
 
     @Synchronized
-    fun takeRecordMountChanges(): Set<String> = pendingRecordMounts.toSet().also {
-        pendingRecordMounts.clear()
-    }
+    internal fun recordingChange() = recordingChanges.pending()
 
     @Synchronized
-    fun retryRecordMounts(packages: Set<String>) {
-        pendingRecordMounts.addAll(packages)
-    }
+    internal fun recheckRecordingUser(userId: Int) = recordingChanges.recheckUser(userId)
+
+    @Synchronized
+    internal fun acknowledgeRecording(change: RecordingMountChanges.Change) =
+        recordingChanges.acknowledge(change)
 
     @Volatile
     private var platformCapabilities: PlatformCapabilities? = null
@@ -44,12 +44,8 @@ object VfsRuntimePolicy {
     @Synchronized
     @JvmOverloads
     fun refreshPolicy(userIds: List<Int> = SystemService.getUserIdsNoThrow()): RedirectPolicySnapshot {
-        val projected = RuntimePolicyProjector.project(userIds)
-        val previous = policySnapshot?.behavior
-        val snapshot = if (!projected.behavior.behaviorTrusted &&
-            previous != null && previous.behaviorTrusted && previous.behaviorRevision.isNotEmpty()
-        ) projected.copy(behavior = previous) else projected
-        return install(snapshot)
+        // 旧行为包含旧代的有效规则用户，不能拼到新规则上。不可信时暂停记录。
+        return install(RuntimePolicyProjector.project(userIds))
     }
 
     @Synchronized
@@ -66,14 +62,7 @@ object VfsRuntimePolicy {
     }
 
     private fun install(snapshot: RedirectPolicySnapshot): RedirectPolicySnapshot {
-        val previous = policySnapshot?.behavior
-        val next = snapshot.behavior
-        if (previous != null && (previous.recordExternalAppSpecificStorage || next.recordExternalAppSpecificStorage)) {
-            val old = previous.recordingExcludedPackages
-            val new = next.recordingExcludedPackages
-            pendingRecordMounts += old - new
-            pendingRecordMounts += new - old
-        }
+        recordingChanges.install(snapshot.behavior)
         policySnapshot = snapshot
         return snapshot
     }
@@ -113,12 +102,13 @@ object VfsRuntimePolicy {
     fun getMountTargets(packageName: String, userId: Int): List<String> =
         getMountPlan(packageName, userId)?.targets ?: emptyList()
 
-    fun shouldRecordExternalAppSpecificStorage(packageName: String): Boolean =
-        currentPolicy().behavior.shouldRecordExternal(packageName)
-
     fun isFuseBpfEnabled(): Boolean =
         currentCapabilities().isFuseBpfEnabled
 
-    fun shouldMountForAllPackages(): Boolean =
-        !isFuseBpfEnabled() && currentPolicy().behavior.recordExternalAppSpecificStorage
+    // 仅决定是否也查询无规则包的身份。最终挂载资格始终按用户和包复核。
+    fun shouldMountForAllPackages(): Boolean {
+        val behavior = currentPolicy().behavior
+        return !isFuseBpfEnabled() && behavior.behaviorTrusted &&
+            behavior.recordExternalAppSpecificStorage && behavior.externalRecordingMode != "balanced"
+    }
 }

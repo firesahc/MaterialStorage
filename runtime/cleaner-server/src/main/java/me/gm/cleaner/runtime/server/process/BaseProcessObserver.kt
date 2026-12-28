@@ -1,14 +1,19 @@
 package me.gm.cleaner.runtime.server.process
 
+import android.app.ActivityManager.RunningAppProcessInfo
 import android.app.ActivityManager
 import android.util.Log
 import androidx.annotation.CallSuper
 import api.SystemService
 import me.gm.cleaner.core.common.RuntimeFileUtils.isIsolatedUid
+import me.gm.cleaner.core.common.RuntimeFileUtils.toAppId
+import me.gm.cleaner.core.common.AndroidFilesystemConfig.AID_APP_START
 import me.gm.cleaner.core.common.RuntimeFileUtils.toUserId
+import me.gm.cleaner.runtime.server.RecordingMountChanges
 import me.gm.cleaner.runtime.server.VfsRuntimePolicy
 import me.gm.cleaner.runtime.server.lifecycle.BaseObserver
 import me.gm.cleaner.runtime.server.vfs.mount.Mounter
+import me.gm.cleaner.runtime.server.vfs.mount.RecordingView
 import java.util.concurrent.CopyOnWriteArraySet
 
 abstract class BaseProcessObserver : BaseObserver() {
@@ -37,12 +42,55 @@ abstract class BaseProcessObserver : BaseObserver() {
                 isMounterActiveForUid(procInfo.uid) && procInfo.pkgList.any { packageNames.contains(it) }
         }
 
-    fun reconcileRecording(packages: Set<String>) {
-        val affected = SystemService.getRunningAppProcesses().filter { info ->
-            !info.uid.isIsolatedUid() && isMounterActiveForUid(info.uid) &&
-                info.pkgList.any { it in packages }
+    internal fun reconcileRecording(
+        change: RecordingMountChanges.Change, redirects: Set<String>, mediaProvider: String
+    ): Boolean {
+        val running = SystemService.getRunningAppProcesses()
+        if (running.isEmpty()) return false
+        var complete = true
+        for (info in running.distinctBy { it.pid }) {
+            if (info.uid.isIsolatedUid() || !isMounterActiveForUid(info.uid)) continue
+            val packages = info.pkgList ?: continue
+            val redirect = packages.any { it in redirects }
+            if (!redirect && (!change.affects(packages, info.uid.toUserId()) || mediaProvider in packages ||
+                    info.pid == android.os.Process.myPid() || info.processName == "system" ||
+                    info.processName == "system_server" || packages.isEmpty())) continue
+            if (!redirect && info.uid.toAppId() < AID_APP_START &&
+                PackageInfoMapper.getPackageName(info.uid, info.processName) !in packages) continue
+            if (VfsRuntimePolicy.recordingChange() !== change) return false
+            if (!reconcileOne(info, change, redirect)) {
+                complete = false
+                Log.w("MC_REDIRECT", "Recording mount pending pid=${info.pid} uid=${info.uid}")
+            }
         }
-        mounter.forProcList(affected, false, true)
+        return complete
+    }
+
+    private fun reconcileOne(info: RunningAppProcessInfo, change: RecordingMountChanges.Change,
+                             redirect: Boolean): Boolean {
+        val (pid, uid) = info.pid to info.uid
+        val sample = ProcessSample.read(pid, uid)
+        if (sample !is ProcessSample.Live) return sample == ProcessSample.Excluded
+        val user = uid.toUserId()
+        val expected = if (change.needsRecording(info.pkgList, user)) RecordingView.FUSE
+                       else RecordingView.DIRECT
+        val before = RecordingView.read(pid, user)
+        if (!redirect && (before == expected || before == RecordingView.SYSTEM_FUSE)) {
+            return sample.stillCurrent(ProcessSample.read(pid, uid))
+        }
+        // 不对无法识别的专属目录视图执行盲目重挂。配置的规则仍由既有事务处理。
+        if (!redirect && before == RecordingView.UNKNOWN) return false
+        // AMS 的 pkgList 还可能包含宿主加载的其他包。只有 UID 所属包可授权记录挂载。
+        if (!redirect) {
+            val owners = SystemService.getPackagesForUidNoThrow(uid)
+            if (owners.isEmpty() || info.pkgList.any { it !in owners }) return false
+        }
+        if (!isMounterActiveForUid(uid) || VfsRuntimePolicy.recordingChange() !== change) return false
+        val success = mounter.reconcileOne(info, sample.key)
+        val after = RecordingView.read(pid, user)
+        val current = ProcessSample.read(pid, uid)
+        return current.invalidates(sample.key) ||
+                (success && current == sample && (after == expected || after == RecordingView.SYSTEM_FUSE))
     }
 
     fun remountForPackages(packageNames: Array<String>) {

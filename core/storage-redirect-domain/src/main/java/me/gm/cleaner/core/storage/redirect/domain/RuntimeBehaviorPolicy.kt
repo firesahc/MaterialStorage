@@ -12,6 +12,10 @@ data class RuntimeBehaviorPolicy(
     val fuseBpfBlockAll: Boolean = false,
     val aggressivelyPromptForReadingMediaFiles: Boolean = false,
     val upsertRecords: Boolean = true,
+    val externalRecordingMode: String = "full",
+    val externalRecordingPackages: Set<String> = emptySet(),
+    /** 仅从同代有效重定向规则派生，按包索引实际用户。 */
+    val redirectUsers: Map<String, Set<Int>> = emptyMap(),
 ) {
     fun shouldRecordShared(packageName: String): Boolean =
         behaviorTrusted && recordSharedStorage && packageName !in recordingExcludedPackages
@@ -19,7 +23,17 @@ data class RuntimeBehaviorPolicy(
     fun shouldShowPrompt(packageName: String): Boolean =
         behaviorTrusted && packageName !in suppressedPromptPackages
 
-    /** 外部应用专属存储是否纳入记录：总开关开且包不在名单内。 */
-    fun shouldRecordExternal(packageName: String): Boolean =
-        behaviorTrusted && recordExternalAppSpecificStorage && packageName !in recordingExcludedPackages
+    /** 专属总开关在投影前已与共享记录开关合并。 */
+    fun shouldRecordExternal(packageName: String, userId: Int): Boolean =
+        userId >= 0 && behaviorTrusted && recordExternalAppSpecificStorage &&
+            packageName !in recordingExcludedPackages && when (externalRecordingMode) {
+                "balanced" -> redirectUsers[packageName]?.contains(userId) == true
+                "custom" -> packageName in externalRecordingPackages
+                "full" -> true
+                else -> false
+            }
+
+    companion object {
+        fun validMode(mode: String) = mode == "balanced" || mode == "custom" || mode == "full"
+    }
 }

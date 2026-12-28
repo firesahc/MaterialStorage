@@ -10,6 +10,7 @@ import me.gm.cleaner.core.common.RuntimeFileUtils.toUserId
 import me.gm.cleaner.core.storage.redirect.databus.DataBus
 import me.gm.cleaner.core.storage.redirect.databus.DataBusProtocol
 import me.gm.cleaner.core.storage.redirect.domain.OrderedRedirectInterpreter.isCanonicalAbsolutePath
+import me.gm.cleaner.core.storage.redirect.domain.RecordingPath
 import me.gm.cleaner.core.storage.redirect.domain.RedirectPolicyDeriver
 import me.gm.cleaner.core.storage.redirect.domain.RuntimeBehaviorPolicy
 import me.gm.cleaner.runtime.server.VfsRuntimePolicy
@@ -25,11 +26,11 @@ internal data class QueryLease(
     val expires: Long,
 ) {
     fun allowed(behavior: RuntimeBehaviorPolicy, owners: List<String>): Boolean =
-        pkg in owners && behavior.shouldRecordExternal(pkg)
+        pkg in owners && behavior.shouldRecordExternal(pkg, uid.toUserId())
 
     fun retired(behavior: RuntimeBehaviorPolicy, now: Long, mountedPath: String): Boolean =
         behavior.behaviorTrusted &&
-                (expires <= now || !behavior.shouldRecordExternal(pkg) || mountedPath != path)
+                (expires <= now || !behavior.shouldRecordExternal(pkg, uid.toUserId()) || mountedPath != path)
 
     companion object {
         fun parse(content: String): QueryLease {
@@ -41,6 +42,8 @@ internal data class QueryLease(
             require(lease.uid >= 0 && lease.pkg.isNotBlank())
             require(isCanonicalAbsolutePath(lease.path) && isCanonicalAbsolutePath(lease.original))
             require(lease.path != lease.original && lease.path != "/")
+            require(RecordingPath.matchesUser(lease.original, lease.uid.toUserId()))
+            require(RecordingPath.matchesUser(lease.path, lease.uid.toUserId()))
             return lease
         }
     }

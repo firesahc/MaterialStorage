@@ -570,16 +570,18 @@ object HookPolicyCache {
         return rules.resolveMountedPath(path)
     }
 
-    fun recordingGeneration(packageName: String?, uid: Int): Long? {
+    fun recordingGeneration(packageName: String?, uid: Int, path: String?): Long? {
         val current = rule
-        return current.generation.takeIf { current.preferences.recordEvent(packageName, uid) }
+        return current.generation.takeIf { current.preferences.recordEvent(packageName, uid, path) }
     }
 
-    fun queryPolicy(packageName: String?): QueryPolicy? {
+    fun hasQueryRules(packageName: String?): Boolean = packageName != null && packageName in rule.data
+
+    fun queryPolicy(packageName: String?, uid: Int): QueryPolicy? {
         if (packageName.isNullOrBlank()) return null
         val current = rule
         val rules = current.data[packageName] ?: return null
-        return current.preferences.queryPolicy(packageName, rules)
+        return current.preferences.queryPolicy(packageName, rules, uid)
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -626,7 +628,7 @@ object HookPolicyCache {
         }
         val newCache = compileRedirectRules(root)
 
-        val preferences = PolicyPreferencesParser.parse(root, current.preferences)
+        val preferences = PolicyPreferencesParser.parse(root, current.preferences, newCache.mapValues { it.value.keys })
         rule = RuleHolder(
             data = newCache,
             preferences = preferences,

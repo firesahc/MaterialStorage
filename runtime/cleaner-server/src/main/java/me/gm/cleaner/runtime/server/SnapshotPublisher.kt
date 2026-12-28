@@ -68,23 +68,6 @@ object SnapshotPublisher {
     }
 
     /**
-     * 发布重定向策略快照。
-     */
-    @Synchronized
-    @JvmOverloads
-    fun publishRedirectPolicy(policy: RedirectPolicySnapshot? = null): Boolean {
-        if (!DataBus.ensureInitialized()) return false
-
-        val snapshot = policyForPublication(policy)
-
-        val json = serializeRedirectPolicy(snapshot)
-        val written = DataBus.writeSnapshot(DataBusProtocol.SNAPSHOT_REDIRECT_POLICY, json)
-        val signaled = written && DataBus.signal(DataBusProtocol.SIGNAL_REDIRECT_POLICY_CHANGED)
-        Log.d(TAG, "publishRedirectPolicy: generation=${snapshot.generation}")
-        return written && signaled
-    }
-
-    /**
      * 使用同一份策略快照同时发布规则和 configured_mount_points。
      *
      * 规则变更时必须保持两者 generation/publisherEpoch 一致，避免 Hook
@@ -268,6 +251,8 @@ object SnapshotPublisher {
 
         val behavior = snapshot.behavior
         root.put("behaviorTrusted", behavior.behaviorTrusted)
+        root.put("externalRecordingMode", behavior.externalRecordingMode)
+        root.put("externalRecordingPackages", JSONArray(behavior.externalRecordingPackages.sorted()))
         root.put("behaviorRevision", behavior.behaviorRevision)
         root.put("recordingExcludedPackages", JSONArray(behavior.recordingExcludedPackages.toList() as Collection<*>))
         root.put("suppressedPromptPackages", JSONArray(behavior.suppressedPromptPackages.toList() as Collection<*>))

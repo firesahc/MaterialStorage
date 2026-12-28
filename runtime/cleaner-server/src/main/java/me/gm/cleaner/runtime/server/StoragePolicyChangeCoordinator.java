@@ -34,29 +34,24 @@ public class StoragePolicyChangeCoordinator {
         if (snapshot == null) {
             return FileSystemRecordContract.SYNC_PENDING;
         }
-        final var affected = runtime.takeRecordMountChanges();
-        try {
-            if (!affected.isEmpty() && !runtime.isFuseBpfEnabled()) {
-                mServer.vfsLayerController.reconcileRecording(affected);
-            }
-        } catch (Exception failure) {
-            runtime.retryRecordMounts(affected);
-            Log.w(TAG, "Record mount reconciliation failed", failure);
-            return FileSystemRecordContract.SYNC_PENDING;
-        }
-        if (!SnapshotPublisher.INSTANCE.publishRedirectPolicy(snapshot)) {
+        // Native 记录开关随挂载点一起提交，仅发布 redirect_policy 会让旧挂载点代次跳过 JNI。
+        final boolean mounted = reconcileRecording(java.util.Collections.emptySet());
+        if (!SnapshotPublisher.INSTANCE.publishStorageRedirectPolicySet(snapshot)) {
             return FileSystemRecordContract.SYNC_PENDING;
         }
         MediaProviderHookGateway.refreshPolicyFromDataBus();
+        if (!mounted) return FileSystemRecordContract.SYNC_PENDING;
         if (!MediaProviderHookGateway.INSTANCE.behaviorConfirmed(
                 revision, snapshot.getPublisherEpoch(), snapshot.getGeneration())) {
             return FileSystemRecordContract.SERVER_APPLIED;
         }
-        return runtime.isFuseBpfEnabled() && !snapshot.getBehavior().getRecordingExcludedPackages().isEmpty()
+        final var behavior = snapshot.getBehavior();
+        return runtime.isFuseBpfEnabled() && behavior.getRecordExternalAppSpecificStorage() &&
+                (!"full".equals(behavior.getExternalRecordingMode()) || !behavior.getRecordingExcludedPackages().isEmpty())
                 ? FileSystemRecordContract.PLATFORM_LIMITED : FileSystemRecordContract.HOOK_CONFIRMED;
     }
 
-    public void onPreferencesChanged() {
+    public synchronized void onPreferencesChanged() {
         final var previousPackages = currentStorageRedirectPackages();
         reloadSharedPreferencesFromDisk();
         // 新配置已可见：立即按 autoLogging 最新值对账日志采集进程，
@@ -76,11 +71,11 @@ public class StoragePolicyChangeCoordinator {
             return;
         }
         remountAffectedStorageRedirectPackages(previousPackages);
-        SnapshotPublisher.INSTANCE.publishRedirectPolicy(snapshot);
+        SnapshotPublisher.INSTANCE.publishStorageRedirectPolicySet(snapshot);
         MediaProviderHookGateway.refreshPolicyFromDataBus();
     }
 
-    public void onStorageRedirectChanged() {
+    public synchronized void onStorageRedirectChanged() {
         final var previousPackages = currentStorageRedirectPackages();
         // 同 M1：refreshPolicy 前置 → VFS 先切 → 发布同一份策略快照 → Hook 异步跟进。
         final me.gm.cleaner.core.storage.redirect.domain.RedirectPolicySnapshot snapshot;
@@ -95,7 +90,7 @@ public class StoragePolicyChangeCoordinator {
         MediaProviderHookGateway.refreshPolicyFromDataBus();
     }
 
-    public void onReadOnlyChanged() {
+    public synchronized void onReadOnlyChanged() {
         final me.gm.cleaner.core.storage.redirect.domain.RedirectPolicySnapshot snapshot;
         try {
             snapshot = VfsRuntimePolicy.INSTANCE.refreshPolicy();
@@ -119,8 +114,16 @@ public class StoragePolicyChangeCoordinator {
             affectedPackages.addAll(previousPackages);
         }
         affectedPackages.addAll(VfsRuntimePolicy.INSTANCE.getStorageRedirectPackages());
-        if (!affectedPackages.isEmpty()) {
-            mServer.vfsLayerController.remount(affectedPackages.toArray(new String[0]));
+        reconcileRecording(affectedPackages);
+    }
+
+    private boolean reconcileRecording(Set<String> redirects) {
+        try {
+            return mServer.vfsLayerController.reconcileRecording(redirects);
+        } catch (Exception failure) {
+            Log.w(TAG, "Record mount reconciliation pending", failure);
+            if (!redirects.isEmpty()) mServer.vfsLayerController.remount(redirects.toArray(new String[0]));
+            return false;
         }
     }
 

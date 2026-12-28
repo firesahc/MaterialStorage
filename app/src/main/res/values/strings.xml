@@ -140,8 +140,14 @@
     <string name="record_shared_storage_title">Record file operations in shared storage</string>
     <string name="record_external_app_specific_storage_title">Record file operations in app-specific folders (experimental)</string>
     <string name="record_external_app_specific_storage_summary">Use FUSE to record operations in app-specific folders on external storage. This may significantly slow down reads and writes.</string>
-    <string name="fuse_bpf_block_all_title">FUSE BPF compatibility option</string>
-    <string name="fuse_bpf_block_all_summary">Kept for compatibility. This switch has no effect on interception in this version.</string>
+    <string name="external_recording_mode">App-specific recording mode</string>
+    <string name="external_recording_balanced">Balanced (recommended) · Apps with active storage redirects for this user</string>
+    <string name="external_recording_custom">Custom · Only selected apps</string>
+    <string name="external_recording_full">Full · All apps except those excluded from recording. May slow down file access.</string>
+    <string name="external_recording_apps">Select apps</string>
+    <string name="external_recording_count">%1$d included, %2$d excluded by Stop recording</string>
+    <string name="external_recording_picker">Selection applies to the same package across users. Stop recording takes priority. Select none to skip all app-specific folders.</string>
+    <string name="external_recording_upgrade">Full recording is still on. Choose a mode.</string>
     <string name="upsert_title">Merge duplicate records</string>
     <string name="upsert_summary">When an app repeats an operation on the same path, update the existing timestamp instead of adding another record.</string>
     <string name="storage_redirect_prompt">Storage Redirect Prompt</string>
