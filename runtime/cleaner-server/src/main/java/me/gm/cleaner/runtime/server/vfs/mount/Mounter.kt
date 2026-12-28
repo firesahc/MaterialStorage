@@ -494,7 +494,11 @@ class Mounter {
         }
     }
 
-    private fun remountLocked(procList: List<VerifiedProcess>) {
+    internal fun reconcileOne(info: ActivityManager.RunningAppProcessInfo, key: ProcessKey): Boolean =
+        synchronized(lock) { key in remountLocked(listOf(info to key)) }
+
+    private fun remountLocked(procList: List<VerifiedProcess>): Set<ProcessKey> {
+        val applied = mutableSetOf<ProcessKey>()
         val current = procList.filter { (_, key) ->
             ProcessSample.read(key.pid, key.uid) == ProcessSample.Live(key)
         }
@@ -528,6 +532,7 @@ class Mounter {
                         clearProcessPackageStateLocked(packageName, key)
                     }
                     if (bindMountLocked(selection.packageName, key, selectedPolicy = policy)) {
+                        applied.add(key)
                         // 等价包与代表包共享同一 namespace，登记相同的 pid 与目录。
                         equivalentPackages.forEach { packageName ->
                             val plan = VfsRuntimePolicy.getMountPlan(packageName, userId, policy)
@@ -541,6 +546,7 @@ class Mounter {
                 }
             }
         }
+        return applied
     }
 
     /** 清理等价包在该进程上的状态登记；目录登记由统一的 removeMountDirsLocked 管理。 */

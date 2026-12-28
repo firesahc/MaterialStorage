@@ -1,5 +1,6 @@
 package me.gm.cleaner.runtime.server.process
 
+import android.app.ActivityManager.RunningAppProcessInfo
 import android.app.ActivityManager
 import android.util.Log
 import androidx.annotation.CallSuper
@@ -12,6 +13,7 @@ import me.gm.cleaner.runtime.server.RecordingMountChanges
 import me.gm.cleaner.runtime.server.VfsRuntimePolicy
 import me.gm.cleaner.runtime.server.lifecycle.BaseObserver
 import me.gm.cleaner.runtime.server.vfs.mount.Mounter
+import me.gm.cleaner.runtime.server.vfs.mount.RecordingView
 import java.util.concurrent.CopyOnWriteArraySet
 
 abstract class BaseProcessObserver : BaseObserver() {
@@ -42,16 +44,46 @@ abstract class BaseProcessObserver : BaseObserver() {
 
     internal fun reconcileRecording(
         change: RecordingMountChanges.Change, redirects: Set<String>, mediaProvider: String
-    ) {
-        val affected = SystemService.getRunningAppProcesses().filter { info ->
-            !info.uid.isIsolatedUid() && isMounterActiveForUid(info.uid) &&
-                (info.pkgList.any { it in redirects } ||
-                    (info.pid != android.os.Process.myPid() && info.processName != "system" &&
-                        mediaProvider !in info.pkgList && change.affects(info.pkgList) &&
-                        (info.uid.toAppId() >= AID_APP_START ||
-                            PackageInfoMapper.getPackageName(info.uid, info.processName) in info.pkgList)))
-        }.distinctBy { it.pid }
-        mounter.forProcList(affected, false, true)
+    ): Boolean {
+        val running = SystemService.getRunningAppProcesses()
+        if (running.isEmpty()) return false
+        var complete = true
+        for (info in running.distinctBy { it.pid }) {
+            if (info.uid.isIsolatedUid() || !isMounterActiveForUid(info.uid)) continue
+            val packages = info.pkgList ?: continue
+            val redirect = packages.any { it in redirects }
+            if (!redirect && (!change.affects(packages) || mediaProvider in packages ||
+                    info.pid == android.os.Process.myPid() || info.processName == "system" ||
+                    info.processName == "system_server" || packages.isEmpty())) continue
+            if (!redirect && info.uid.toAppId() < AID_APP_START &&
+                PackageInfoMapper.getPackageName(info.uid, info.processName) !in packages) continue
+            if (VfsRuntimePolicy.recordingChange() !== change) return false
+            if (!reconcileOne(info, change, redirect)) {
+                complete = false
+                Log.w("MC_REDIRECT", "Recording mount pending pid=${info.pid} uid=${info.uid}")
+            }
+        }
+        return complete
+    }
+
+    private fun reconcileOne(info: RunningAppProcessInfo, change: RecordingMountChanges.Change,
+                             redirect: Boolean): Boolean {
+        val (pid, uid) = info.pid to info.uid
+        val sample = ProcessSample.read(pid, uid)
+        if (sample !is ProcessSample.Live) return sample == ProcessSample.Excluded
+        val user = uid.toUserId()
+        val expected = if (info.pkgList.any(change.after::shouldRecordExternal)) RecordingView.FUSE
+                       else RecordingView.DIRECT
+        val before = RecordingView.read(pid, user)
+        if (!redirect && before == expected) return sample.stillCurrent(ProcessSample.read(pid, uid))
+        // 不对无法识别的专属目录视图执行盲目重挂。配置的规则仍由既有事务处理。
+        if (!redirect && before == RecordingView.UNKNOWN) return false
+        if (!isMounterActiveForUid(uid) || VfsRuntimePolicy.recordingChange() !== change) return false
+        val success = mounter.reconcileOne(info, sample.key)
+        val after = RecordingView.read(pid, user)
+        val current = ProcessSample.read(pid, uid)
+        return current.invalidates(sample.key) ||
+                (success && current == sample && after == expected)
     }
 
     fun remountForPackages(packageNames: Array<String>) {

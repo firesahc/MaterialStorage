@@ -75,17 +75,55 @@ class VfsLayerController {
         observer.mountedStorage.remove(mountUserId)
     }
 
+    private var lastAttempt: RecordingMountChanges.Change? = null
+    private var attempts = 0
+    @Volatile private var retryAfter = Long.MAX_VALUE
+    private val retryQueued = java.util.concurrent.atomic.AtomicBoolean()
+
+    fun retryRecording() {
+        if (android.os.SystemClock.elapsedRealtime() < retryAfter ||
+            !retryQueued.compareAndSet(false, true)) return
+        // 心跳只投递，避免消费线程等待配置刷新和整批挂载。
+        java.util.concurrent.ForkJoinPool.commonPool().execute {
+            try {
+                synchronized(this) {
+                    if (android.os.SystemClock.elapsedRealtime() >= retryAfter &&
+                        lastAttempt === VfsRuntimePolicy.recordingChange()) {
+                        reconcileRecording(emptySet())
+                    }
+                }
+            } catch (failure: Exception) {
+                android.util.Log.w("MC_REDIRECT", "Recording mount retry failed", failure)
+            } finally {
+                retryQueued.set(false)
+            }
+        }
+    }
+
+    @Synchronized
     fun reconcileRecording(redirects: Set<String>): Boolean {
         val change = VfsRuntimePolicy.recordingChange()
         val platform = VfsRuntimePolicy.currentCapabilities()
         if (change == null || !platform.fuseAvailable || platform.isFuseBpfEnabled) {
             if (redirects.isNotEmpty()) remount(redirects.toTypedArray())
         } else {
-            checkNotNull(ObserverManager.getObserver(BaseProcessObserver::class.java))
-                .reconcileRecording(change, redirects, platform.mediaProviderPackageName)
+            if (lastAttempt !== change) attempts = 0
+            lastAttempt = change
+            retryAfter = if (++attempts >= 4) Long.MAX_VALUE else android.os.SystemClock.elapsedRealtime() + when (attempts) {
+                1 -> 2000L
+                2 -> 5000L
+                else -> 15000L
+            }
+            val observer = checkNotNull(ObserverManager.getObserver(BaseProcessObserver::class.java))
+            if (!observer.reconcileRecording(change, redirects, platform.mediaProviderPackageName)) {
+                android.util.Log.w("MC_REDIRECT", "Recording mounts pending attempt=$attempts")
+                return false
+            }
         }
         if (change != null) VfsRuntimePolicy.acknowledgeRecording(change)
-        return true
+        retryAfter = Long.MAX_VALUE
+        lastAttempt = null
+        return VfsRuntimePolicy.recordingChange() == null
     }
 
     fun remount(packageNames: Array<String>) {

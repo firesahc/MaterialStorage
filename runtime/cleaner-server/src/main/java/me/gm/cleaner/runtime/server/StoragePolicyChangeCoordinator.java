@@ -111,9 +111,7 @@ public class StoragePolicyChangeCoordinator {
             affectedPackages.addAll(previousPackages);
         }
         affectedPackages.addAll(VfsRuntimePolicy.INSTANCE.getStorageRedirectPackages());
-        if (!reconcileRecording(affectedPackages) && !affectedPackages.isEmpty()) {
-            mServer.vfsLayerController.remount(affectedPackages.toArray(new String[0]));
-        }
+        reconcileRecording(affectedPackages);
     }
 
     private boolean reconcileRecording(Set<String> redirects) {
@@ -121,6 +119,7 @@ public class StoragePolicyChangeCoordinator {
             return mServer.vfsLayerController.reconcileRecording(redirects);
         } catch (Exception failure) {
             Log.w(TAG, "Record mount reconciliation pending", failure);
+            if (!redirects.isEmpty()) mServer.vfsLayerController.remount(redirects.toArray(new String[0]));
             return false;
         }
     }
