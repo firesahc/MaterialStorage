@@ -5,7 +5,8 @@
 #include <fcntl.h>
 #include <ios>
 #include <jni.h>
-#include <mutex>
+#include <memory>
+#include <new>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -224,8 +225,8 @@ static bool is_storage_path(const char *path) {
     if (path == nullptr) {
         return false;
     }
-    const std::string storage = "/storage/"_iobfs.c_str();
-    if (strncmp(path, storage.c_str(), storage.size()) != 0) {
+    constexpr char storage[] = "/storage/";
+    if (strncmp(path, storage, sizeof(storage) - 1) != 0) {
         return false;
     }
     for (const char *p = path; *p != '\0'; ++p) {
@@ -743,6 +744,40 @@ static bool switch_mnt_ns(const char *path) {
 }
 
 namespace Mount {
+    // 只由父进程填充和释放。规则按原顺序独立保存，包括重复项和 PRESERVE。
+    struct PreparedRule {
+        std::unique_ptr<char[]> source;
+        std::unique_ptr<char[]> target;
+    };
+
+    static int prepare_path(JNIEnv *env, jobjectArray array, int index, const char *prefix,
+                            std::unique_ptr<char[]> &out) {
+        const auto value = static_cast<jstring>(env->GetObjectArrayElement(array, index));
+        if (!value) return env->ExceptionCheck() ? ENOMEM : EINVAL;
+        const char *path = env->GetStringUTFChars(value, nullptr);
+        int error = 0;
+        if (!path) {
+            error = ENOMEM;
+        } else {
+            const size_t skip = prefix ? sizeof("/storage") - 1 : 0;
+            const size_t base = prefix ? strlen(prefix) : 0;
+            const size_t length = strnlen(path, PATH_MAX);
+            if (!is_storage_path(path)) error = EINVAL;
+            else if (length >= PATH_MAX || base + length - skip >= PATH_MAX) error = ENAMETOOLONG;
+            else {
+                out.reset(new (std::nothrow) char[base + length - skip + 1]);
+                if (!out) error = ENOMEM;
+                else {
+                    if (prefix) memcpy(out.get(), prefix, base);
+                    memcpy(out.get() + base, path + skip, length - skip + 1);
+                }
+            }
+            env->ReleaseStringUTFChars(value, path);
+        }
+        env->DeleteLocalRef(value);
+        return error;
+    }
+
     static MountStatus bind_mount_internal(JNIEnv *env, jint pid, jint uid,
                                            jboolean unmountDataRestriction,
                                            jboolean fuseBypass, jobjectArray jsources,
@@ -758,6 +793,27 @@ namespace Mount {
             env->GetArrayLength(jsources) != env->GetArrayLength(jtargets)) {
             return make_mount_status(-1, "invalid_args", EINVAL, -1, nullptr, nullptr,
                                      MountPhase::PREPARE);
+        }
+        // fork 后即使是空数组的 GetArrayLength 也可能等待已不存在的 ART 线程。
+        const jsize count = env->GetArrayLength(jsources);
+        std::unique_ptr<PreparedRule[]> rules;
+        if (count) {
+            if (static_cast<size_t>(count) > SIZE_MAX / sizeof(PreparedRule)) {
+                return make_mount_status(-1, "invalid_args", EOVERFLOW, -1, nullptr, nullptr, MountPhase::PREPARE);
+            }
+            rules.reset(new (std::nothrow) PreparedRule[count]);
+            if (!rules) return make_mount_status(-1, "prepare_rules", ENOMEM, -1, nullptr, nullptr, MountPhase::PREPARE);
+        }
+        const auto &prefix = useSdcardFs ? storageSource : userSource;
+        for (int i = 0; i < count; ++i) {
+            int error = prepare_path(env, jsources, i, prefix.c_str(), rules[i].source);
+            const bool sourceFailed = error != 0;
+            if (!error) error = prepare_path(env, jtargets, i, nullptr, rules[i].target);
+            if (error) {
+                const char *stage = error == ENOMEM ? "prepare_rules" :
+                                    sourceFailed ? "invalid_source" : "invalid_target";
+                return make_mount_status(-1, stage, error, i, nullptr, nullptr, MountPhase::PREPARE);
+            }
         }
         int wait_errno = 0;
         const ZygoteWaitResult wait_result = wait_zygote(pid, &wait_errno);
@@ -986,44 +1042,13 @@ namespace Mount {
         }
 #endif // REMOUNT_STORAGE
         mark_step(sock, ChildStep::Rules);
-        // Mount as user wish.
-        for (int i = 0, length = env->GetArrayLength(jsources); i < length; i++) {
+        for (int i = 0; i < count; ++i) {
             write_mount_progress(sock, MountPhase::APPLYING_RULES, i);
-            auto jsource = (jstring) env->GetObjectArrayElement(jsources, i);
-            if (jsource == nullptr) {
-                rollback_and_fail("invalid_source", EINVAL, i);
+            const auto &rule = rules[i];
+            if (TEMP_FAILURE_RETRY(mount(rule.source.get(), rule.target.get(), nullptr,
+                                         MS_BIND | MS_REC, nullptr))) {
+                rollback_and_fail("mount_rule", errno, i, rule.source.get(), rule.target.get());
             }
-            const char *source = env->GetStringUTFChars(jsource, nullptr);
-            if (source == nullptr) {
-                rollback_and_fail("invalid_source", EINVAL, i);
-            }
-            auto jtarget = (jstring) env->GetObjectArrayElement(jtargets, i);
-            if (jtarget == nullptr) {
-                rollback_and_fail("invalid_target", EINVAL, i, source);
-            }
-            const char *target = env->GetStringUTFChars(jtarget, nullptr);
-            if (target == nullptr) {
-                rollback_and_fail("invalid_target", EINVAL, i, source);
-            }
-            if (!is_storage_path(source)) {
-                rollback_and_fail("invalid_source", EINVAL, i, source, target);
-            }
-            if (!is_storage_path(target)) {
-                rollback_and_fail("invalid_target", EINVAL, i, source, target);
-            }
-            const std::string mnt_source = (useSdcardFs ? storageSource : userSource) +
-                                           std::string(source).substr(storage.length(),
-                                                                      strlen(source));
-            if (TEMP_FAILURE_RETRY(
-                    mount(mnt_source.c_str(), target, nullptr, MS_BIND | MS_REC, nullptr))) {
-                LOGE("Failed to mount %s to %s: %s"_iobfs.c_str(),
-                     mnt_source.c_str(), target, strerror(errno));
-                rollback_and_fail("mount_rule", errno, i, mnt_source.c_str(), target);
-            }
-            env->ReleaseStringUTFChars(jsource, source);
-            env->ReleaseStringUTFChars(jtarget, target);
-            env->DeleteLocalRef(jsource);
-            env->DeleteLocalRef(jtarget);
         }
         mark_step(sock, ChildStep::Result);
         write_mount_status(sock, make_mount_status(0, "success", 0, -1, nullptr, nullptr,
@@ -1045,6 +1070,7 @@ namespace Mount {
                               jboolean fuseBypass, jobjectArray jsources, jobjectArray jtargets) {
         const auto status = bind_mount_internal(env, pid, uid, unmountDataRestriction, fuseBypass,
                                                 jsources, jtargets, expectedStart);
+        if (env->ExceptionCheck()) return nullptr;
         const auto json = mount_status_to_json(status, pid, uid);
         return env->NewStringUTF(json.c_str());
     }
