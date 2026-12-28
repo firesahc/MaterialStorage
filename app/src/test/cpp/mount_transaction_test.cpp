@@ -73,6 +73,14 @@ int main() {
                                                  nullptr, MountPhase::COMPLETED));
     });
     assert(good.ok == 0 && good.elapsed_ms >= 1200 && good.child_exit == 0);
+    const auto empty = run_child([](int fd) {
+        enter_mutation(fd);
+        mark_step(fd, ChildStep::Rules);
+        mark_step(fd, ChildStep::Result);
+        write_mount_status(fd, make_mount_status(0, "success", 0, -1, nullptr,
+                                                 nullptr, MountPhase::COMPLETED));
+    });
+    assert(empty.ok == 0 && !empty.namespace_dirty);
     const auto gone = run_child([](int) { sys__exit(42); });
     assert(!strcmp(gone.stage, "child_exited") && gone.child_exit == 42 && !gone.namespace_dirty);
     const auto bad = run_child([](int fd) { write(fd, "x", 1); });
@@ -99,7 +107,14 @@ int main() {
     const auto clean = run_child([](int) { sleep(5); });
     assert(!clean.namespace_dirty && clean.err == ETIMEDOUT);
     assert(clean.elapsed_ms >= 3000 && clean.elapsed_ms < 5000);
-    const auto dirty = run_child([](int fd) { enter_mutation(fd); sleep(18); });
+    // 持续发送子步骤也不能延长同一个阶段的 15 秒期限。
+    const auto dirty = run_child([](int fd) {
+        enter_mutation(fd);
+        for (int i = 0; i < 18; ++i) {
+            mark_step(fd, i % 2 ? ChildStep::Rules : ChildStep::Overlay);
+            sleep(1);
+        }
+    });
     assert(dirty.namespace_dirty && dirty.err == ETIMEDOUT);
     assert(dirty.elapsed_ms >= 15000 && dirty.elapsed_ms < 18000);
     assert(dirty.phase == static_cast<int>(MountPhase::BASELINE_READY));

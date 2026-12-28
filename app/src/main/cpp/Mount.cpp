@@ -148,6 +148,23 @@ static void write_mount_progress(int fd, MountPhase phase, int index = -1) {
     }
 }
 
+// 调试标记与阶段协议正交。丢失标记不影响事务，不触发 ACK，也不刷新阶段预算。
+enum class ChildStep : unsigned {
+    Identity, MountInfo, Baseline, Recovery, Overlay, Rules, Rollback, Result, Count
+};
+#ifndef NDEBUG
+struct StepPacket { unsigned magic; ChildStep step; };
+constexpr unsigned kStepMagic = 0x4d435354;
+static void mark_step(int sock, ChildStep step) {
+    const int saved = errno;
+    const StepPacket packet{kStepMagic, step};
+    send(sock, &packet, sizeof(packet), MSG_NOSIGNAL | MSG_DONTWAIT);
+    errno = saved;
+}
+#else
+static void mark_step(int, ChildStep) {}
+#endif
+
 static std::string json_escape(const char *value) {
     std::ostringstream out;
     if (value == nullptr) {
@@ -408,6 +425,9 @@ static MountStatus await_mount_result(int fd, pid_t child) {
     };
     MountStatus status{};
     bool got_result = false;
+#ifndef NDEBUG
+    ChildStep last_step = ChildStep::Count;
+#endif
     for (;;) {
         const int phase_ms = 1000 * mount_transaction::timeout_seconds(
                 static_cast<mount_transaction::Phase>(phase));
@@ -435,6 +455,16 @@ static MountStatus await_mount_result(int fd, pid_t child) {
             status = failure("child_exited", EPIPE);
             break;
         }
+#ifndef NDEBUG
+        if (size == sizeof(StepPacket)) {
+            StepPacket packet{};
+            memcpy(&packet, &message, sizeof(packet));
+            if (packet.magic == kStepMagic && packet.step < ChildStep::Count) {
+                last_step = packet.step;
+                continue;
+            }
+        }
+#endif
         if (size != sizeof(message) || message.schema_version != kMountStatusSchemaVersion) {
             status = failure("child_protocol_error", EPROTO);
             break;
@@ -818,6 +848,7 @@ namespace Mount {
         int sock = sv[1];
         // In the child process we switch to the new namespace and start mounting,
         // so that all mount operations will not affect parent process.
+        mark_step(sock, ChildStep::Identity);
         const auto namespace_path = StringPrintf("/proc/%d/ns/mnt"_iobfs.c_str(), pid);
         if (!switch_mnt_ns(namespace_path.c_str())) {
             fail_namespace_entry(sock, pid, errno);
@@ -841,6 +872,7 @@ namespace Mount {
         const std::string androidDataFuseDir = StringPrintf(
                 "/mnt/user/%d/emulated/%d/Android/data"_iobfs.c_str(), user_id, user_id);
         // 必须先恢复源视图，再递归复制 /mnt/user。重复启用不叠加新的覆盖层。
+        mark_step(sock, ChildStep::MountInfo);
         const auto recording = useSdcardFs || fuseBypass ? RecordingSource::ABSENT
                 : recording_source(androidDataFuseDir, user_id);
         if (recording == RecordingSource::UNKNOWN && unmountDataRestriction) {
@@ -854,10 +886,12 @@ namespace Mount {
             fail_child(sock, "restore_recording_source", errno, -1, nullptr,
                        androidDataFuseDir.c_str(), MountPhase::MUTATING_BASELINE);
         }
+        mark_step(sock, ChildStep::Baseline);
         const auto baseline = restore_storage_baseline(
                 useSdcardFs, storage, storageSource, userSource);
         if (baseline.ok != 0) {
             // 首次恢复失败时再尝试一次，尽量避免目标 namespace 留在无 /storage 状态。
+            mark_step(sock, ChildStep::Recovery);
             const auto recovery = restore_storage_baseline(
                     useSdcardFs, storage, storageSource, userSource);
             if (recovery.ok != 0) {
@@ -903,6 +937,7 @@ namespace Mount {
                     LOGE("Rollback bypass obb umount failed: %s"_iobfs.c_str(), strerror(errno));
                 }
             }
+            mark_step(sock, ChildStep::Rollback);
             const auto rollback = restore_storage_baseline(
                     useSdcardFs, storage, storageSource, userSource);
             if (rollback.ok != 0) {
@@ -919,6 +954,7 @@ namespace Mount {
             fail_child(sock, stage, err, index, source, target, MountPhase::APPLYING_RULES);
         };
 
+        mark_step(sock, ChildStep::Overlay);
         // some little tricks on the system with FUSE enabled
         if (!useSdcardFs) {
             // unmount /Android/data to intercept filesystem operations in app-specific dir.
@@ -988,6 +1024,7 @@ namespace Mount {
             }
         }
 #endif // REMOUNT_STORAGE
+        mark_step(sock, ChildStep::Rules);
         // Mount as user wish.
         for (int i = 0, length = env->GetArrayLength(jsources); i < length; i++) {
             write_mount_progress(sock, MountPhase::APPLYING_RULES, i);
@@ -1027,6 +1064,7 @@ namespace Mount {
             env->DeleteLocalRef(jsource);
             env->DeleteLocalRef(jtarget);
         }
+        mark_step(sock, ChildStep::Result);
         write_mount_status(sock, make_mount_status(0, "success", 0, -1, nullptr, nullptr,
                                                    MountPhase::COMPLETED));
         sys_close(sock);
