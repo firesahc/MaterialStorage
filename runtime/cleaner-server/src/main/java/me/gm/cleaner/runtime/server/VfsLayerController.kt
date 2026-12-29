@@ -347,22 +347,26 @@ class VfsLayerController {
     }
 
     private fun switchAppDataDirOwnersAsync() {
-        Thread {
-            for (userId in SystemService.getUserIdsNoThrow()) {
-                for (packageName in VfsRuntimePolicy.getStorageRedirectPackages()) {
-                    val ai = SystemService.getApplicationInfoNoThrow(packageName, 0, userId)
-                        ?: continue
-                    RuntimeFileUtils.switch_owner(
-                        RuntimeFileUtils.getPathAsUser(
-                            RuntimeFileUtils.buildExternalStorageAppDataDirs(packageName).path,
-                            userId,
-                        ),
-                        ai.uid,
-                        true,
+        Thread({
+            // BPF bypass 会覆盖整个 Android/data 视图，不能只检查规则文本是否含包目录。
+            val users = SystemService.getUserIdsNoThrow().toSet()
+            val policy = VfsRuntimePolicy.currentPolicy()
+            for ((pkg, byUser) in policy.storage.redirectRules) {
+                for (user in byUser.keys) {
+                    if (user !in users || VfsRuntimePolicy.getMountPlan(pkg, user, policy) == null) continue
+                    val info = SystemService.getPackageInfoNoThrow(pkg, 0, user) ?: continue
+                    val app = info.applicationInfo ?: continue
+                    if (!isFuseBpfEnabled()) return@Thread
+                    // PMS 查询和前一项遍历都可能耗时。按当前快照再次确认此包仍有有效计划。
+                    val path = ownerRepairPath(pkg, user, info.packageName, app.uid,
+                        VfsRuntimePolicy.currentPolicy()) ?: continue
+                    val actual = RuntimeFileUtils.getPathAsUser(
+                        RuntimeFileUtils.buildExternalStorageAppDataDirs(pkg).path, user,
                     )
+                    if (path == actual) RuntimeFileUtils.switch_owner(path, app.uid, true)
                 }
             }
-        }.start()
+        }, "BpfOwnerRepair").start()
     }
 
     /**

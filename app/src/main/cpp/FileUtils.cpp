@@ -11,7 +11,6 @@
 #include "android_filesystem_config.h"
 #include "fuse_policy.h"
 #include "logging.h"
-#include "obfs-string.h"
 #include "FileUtils.h"
 
 using android::base::StringPrintf;
@@ -167,31 +166,133 @@ namespace FileUtils {
         return JNI_TRUE;
     }
 
-    void chownRecursively(const char *path, uid_t uid, gid_t gid) {
-        DIR *pDir = opendir(path);
-        if (pDir != nullptr) {
-            struct dirent *file;
-            while ((file = readdir(pDir)) != nullptr) {
-                if (!strcmp(file->d_name, "."_iobfs.c_str()) ||
-                    !strcmp(file->d_name, ".."_iobfs.c_str())) {
-                    continue;
-                }
-                char child[PATH_MAX];
-                snprintf(child, sizeof(child), "%s/%s"_iobfs.c_str(), path, file->d_name);
-
-                chownRecursively(child, uid, gid);
-            }
-            closedir(pDir);
+    namespace {
+        bool valid_owner_root(const std::string &path, jint appUid) {
+            if (appUid < 0) return false;
+            const auto prefix = "/storage/emulated/" + std::to_string(appUid / AID_USER_OFFSET) +
+                                "/Android/data/";
+            if (!path.starts_with(prefix)) return false;
+            const auto package = path.substr(prefix.size());
+            return !package.empty() && package.size() <= NAME_MAX && package.front() != '.' &&
+                   package.back() != '.' && package.find("..") == std::string::npos &&
+                   package.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                                             "0123456789_.") == std::string::npos;
         }
-        TEMP_FAILURE_RETRY(chown(path, uid, gid));
+
+        // st_dev 不能区分同卷 bind mount。无法核验时不进入该子树。
+        int mount_id(int fd) {
+            const auto path = "/proc/self/fdinfo/" + std::to_string(fd);
+            FILE *info = fopen(path.c_str(), "re");
+            if (!info) return -1;
+            char line[128];
+            int id = -1;
+            while (fgets(line, sizeof(line), info)) {
+                if (sscanf(line, "mnt_id: %d", &id) == 1) break;
+            }
+            fclose(info);
+            if (id <= 0) errno = EIO;
+            return id;
+        }
+
+        // 目录遍历期间父目录可能被改名移出包范围。写入前复核 fd 的完整路径。
+        bool still_at(int fd, const std::string &path) {
+            const auto link = "/proc/self/fd/" + std::to_string(fd);
+            std::string actual(path.size() + 1, ' ');
+            const auto size = TEMP_FAILURE_RETRY(readlink(link.c_str(), actual.data(), actual.size()));
+            return size == static_cast<ssize_t>(path.size()) && actual.starts_with(path);
+        }
+
+        struct OwnerRepair {
+            uid_t uid;
+            gid_t gid;
+            int mount;
+
+            void repair(int parent, const char *name, const std::string &path, int depth) const {
+                const auto fail = [&](const char *step, int error) {
+                    LOGW("owner repair uid=%u step=%s errno=%d path=%s", uid, step, error, path.c_str());
+                };
+                if (depth > 128 || path.size() >= PATH_MAX) return fail("limit", ENAMETOOLONG);
+                struct stat entry{};
+                if (TEMP_FAILURE_RETRY(fstatat(parent, name, &entry, AT_SYMLINK_NOFOLLOW))) {
+                    if (depth || errno != ENOENT) fail("lookup", errno);
+                    return;
+                }
+                const bool directory = S_ISDIR(entry.st_mode);
+                if (!directory && (!depth || !S_ISREG(entry.st_mode))) return fail("type", EINVAL);
+                if (!directory && entry.st_nlink != 1) return fail("links", EMLINK);
+                const int flags = O_NOFOLLOW | O_CLOEXEC | (directory ? O_RDONLY | O_DIRECTORY : O_PATH);
+                DirectoryFd fd(TEMP_FAILURE_RETRY(openat(parent, name, flags)));
+                if (!fd.ok()) return fail("open", errno);
+                struct stat opened{};
+                if (TEMP_FAILURE_RETRY(fstat(fd.get(), &opened))) return fail("stat", errno);
+                if (entry.st_dev != opened.st_dev || entry.st_ino != opened.st_ino ||
+                    (directory ? !S_ISDIR(opened.st_mode) : !S_ISREG(opened.st_mode))) {
+                    return fail("identity", ESTALE);
+                }
+                const int id = mount_id(fd.get());
+                if (id <= 0 || id != mount) return fail("mount", id <= 0 ? errno : EXDEV);
+                if (directory) {
+                    DIR *dir = fdopendir(fd.get());
+                    if (!dir) return fail("fdopendir", errno);
+                    (void)fd.release(); // DIR 接管描述符，仅通过 closedir 释放。
+                    for (;;) {
+                        errno = 0;
+                        const auto child = readdir(dir);
+                        if (!child) {
+                            if (errno) fail("read", errno);
+                            break;
+                        }
+                        const char *leaf = child->d_name;
+                        if (!strcmp(leaf, ".") || !strcmp(leaf, "..")) continue;
+                        repair(dirfd(dir), leaf, path + '/' + leaf, depth + 1);
+                    }
+                    apply(dirfd(dir), path, true, fail);
+                    if (closedir(dir)) fail("close", errno);
+                } else {
+                    apply(fd.get(), path, false, fail);
+                }
+            }
+
+            void apply(int fd, const std::string &path, bool directory, const auto &fail) const {
+                struct stat current{};
+                if (TEMP_FAILURE_RETRY(fstat(fd, &current))) return fail("recheck", errno);
+                if (!directory && current.st_nlink != 1) return fail("links", EMLINK);
+                if (current.st_uid == uid && current.st_gid == gid) return;
+                if (!still_at(fd, path)) return fail("location", ESTALE);
+                if (TEMP_FAILURE_RETRY(fchownat(fd, "", uid, gid, AT_EMPTY_PATH))) fail("chown", errno);
+            }
+        };
+
+        void repair_owner(const std::string &path, uid_t uid, gid_t gid) {
+            DirectoryFd parent(TEMP_FAILURE_RETRY(open("/", O_PATH | kDirectory)));
+            size_t start = 1;
+            while (parent.ok()) {
+                const auto end = path.find('/', start);
+                const auto name = path.substr(start, end - start);
+                if (end == std::string::npos) {
+                    const int mount = mount_id(parent.get()); // Android/data 自身可为挂载点。
+                    if (mount <= 0) break;
+                    OwnerRepair{uid, gid, mount}.repair(parent.get(), name.c_str(), path, 0);
+                    return;
+                }
+                parent.reset(TEMP_FAILURE_RETRY(openat(parent.get(), name.c_str(), O_PATH | kDirectory)));
+                start = end + 1;
+            }
+            LOGW("owner repair uid=%u step=root errno=%d path=%s", uid, errno, path.c_str());
+        }
     }
 
-    // Mirrors vold's app-dir owner repair for redirected Android/data and Android/obb paths.
     void switch_owner(JNIEnv *env, jclass clazz, jstring jdir, jint juid, jboolean isPrivate) {
+        if (jdir == nullptr) return;
         const char *dir = env->GetStringUTFChars(jdir, nullptr);
-        const uid_t uid = isPrivate ? juid : AID_MEDIA_RW;
-        const gid_t gid = isPrivate ? AID_EXT_DATA_RW : AID_EVERYBODY;
-        chownRecursively(dir, uid, gid);
+        if (dir == nullptr) return;
+        const std::string path(dir);
         env->ReleaseStringUTFChars(jdir, dir);
+        if (!valid_owner_root(path, juid)) {
+            LOGW("owner repair uid=%d step=scope errno=%d", juid, EINVAL);
+            return;
+        }
+        repair_owner(path, isPrivate ? juid : AID_MEDIA_RW,
+                     isPrivate ? AID_EXT_DATA_RW : AID_EVERYBODY);
     }
 }  // namespace FileUtils
