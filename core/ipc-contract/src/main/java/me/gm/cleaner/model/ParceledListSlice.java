@@ -49,7 +49,6 @@ public class ParceledListSlice<T extends Parcelable> extends BaseParceledListSli
         putCreator(PackageInfo.class.getName(), PackageInfo.CREATOR);
         putCreator(ApplicationInfo.class.getName(), ApplicationInfo.CREATOR);
         putCreator(FileModel.class.getName(), FileModel.CREATOR);
-        putCreator(ParceledPath.class.getName(), ParceledPath.CREATOR);
     }
 
     public static void putCreator(String name, Creator<?> creator) {

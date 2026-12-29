@@ -37,8 +37,6 @@ import me.gm.cleaner.model.FileSystemEvent;
 import me.gm.cleaner.model.OrchestratedStatus;
 import me.gm.cleaner.model.PackageStatus;
 import me.gm.cleaner.model.ParceledListSlice;
-import me.gm.cleaner.core.common.nio.RootFileService;
-import me.gm.cleaner.core.common.nio.RootWorkerService;
 import me.gm.cleaner.server.ICleanerService;
 import me.gm.cleaner.server.IFileChangeObserver;
 import me.gm.cleaner.runtime.server.hookbridge.MediaProviderHookGateway;
@@ -418,13 +416,13 @@ public class CleanerService extends ICleanerService.Stub {
     @Override
     public IRootFileService newRootFileService() {
         enforceManager(BuildConfig.DEBUG ? "newRootFileService" : 23);
-        return new RootFileService(mManagerAid);
+        throw new UnsupportedOperationException("Legacy root file service retired");
     }
 
     @Override
     public IRootWorkerService newRootWorkerService() {
         enforceManager(BuildConfig.DEBUG ? "newRootWorkerService" : 24);
-        return new RootWorkerService(mManagerAid);
+        throw new UnsupportedOperationException("Legacy root worker retired");
     }
 
     @Override

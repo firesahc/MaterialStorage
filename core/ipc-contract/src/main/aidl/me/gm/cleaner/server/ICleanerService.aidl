@@ -62,11 +62,13 @@ interface ICleanerService {
 
     int databaseCount() = 22;
 
-    // file service
+    // Retired factories. Preserve both wire slots and interface types permanently.
+    // Authorized callers receive UnsupportedOperationException. Never reuse 23 or 24.
     IRootFileService newRootFileService() = 23;
 
     IRootWorkerService newRootWorkerService() = 24;
 
+    // Active file picker and migration APIs.
     FileModel createFileModel(String path) = 25;
 
     ParceledListSlice<FileModel> listFiles(String path) = 26;
