@@ -1,5 +1,18 @@
 package me.gm.cleaner.runtime.server.vfs.mount
 
+import me.gm.cleaner.core.storage.redirect.domain.RedirectPolicySnapshot
+import me.gm.cleaner.runtime.server.VfsRuntimePolicy
+
+internal fun selectProcessPlan(
+    packages: Array<String>, user: Int, policy: RedirectPolicySnapshot, recording: Boolean,
+) = ProcessMountSelectionPolicy.resolve(
+    packageNames = packages,
+    redirectRuleSignature = { pkg ->
+        VfsRuntimePolicy.getMountPlan(pkg, user, policy)?.let { it.sources.zip(it.targets) }
+    },
+    shouldUnmountDataRestriction = { recording && policy.behavior.shouldRecordExternal(it, user) },
+)
+
 /**
  * 为一个 mount namespace 选择唯一的配置代表。
  *
