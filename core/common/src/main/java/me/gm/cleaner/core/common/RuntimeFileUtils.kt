@@ -2,7 +2,6 @@ package me.gm.cleaner.core.common
 
 import android.annotation.SuppressLint
 import android.os.Environment
-import android.util.Log
 import androidx.core.text.isDigitsOnly
 import me.gm.cleaner.core.common.AndroidFilesystemConfig.AID_ISOLATED_START
 import me.gm.cleaner.core.common.AndroidFilesystemConfig.AID_USER_OFFSET
@@ -10,20 +9,9 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.nio.file.LinkOption
-import java.nio.file.NoSuchFileException
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.util.regex.Pattern
-import kotlin.io.path.CopyActionContext
-import kotlin.io.path.CopyActionResult
-import kotlin.io.path.ExperimentalPathApi
-import kotlin.io.path.OnErrorResult
-import kotlin.io.path.copyToRecursively
-import kotlin.io.path.createParentDirectories
-import kotlin.io.path.deleteRecursively
 import kotlin.io.path.listDirectoryEntries
-import kotlin.io.path.moveTo
 import kotlin.io.path.pathString
 
 @JvmOverloads
@@ -133,60 +121,22 @@ object RuntimeFileUtils {
         child.equals(parent, true) || parent.equals(File.separator, true) ||
                 child.startsWith(parent + File.separator, true)
 
-    @OptIn(ExperimentalPathApi::class)
-    fun move(source: Path, target: Path): Boolean {
-        try {
-            target.createParentDirectories()
-        } catch (e: IOException) {
-            return false
-        }
-        try {
-            source.moveTo(
-                target,
-                LinkOption.NOFOLLOW_LINKS,
-                StandardCopyOption.ATOMIC_MOVE
-            )
-        } catch (e: NoSuchFileException) {
-            return false
-        } catch (e: IOException) {
-            if (!copy(source, target)) {
-                return false
-            }
-            source.deleteRecursively()
-        }
-        return true
+    private external fun c(from: ByteArray, alternate: ByteArray?, target: ByteArray, copy: Boolean): Int
+
+    fun migrate(from: String, alternate: String?, target: String, copy: Boolean): Int = try {
+        // Reject malformed UTF-16 instead of silently substituting a different file name.
+        c(from.encodeToByteArray(throwOnInvalidSequence = true),
+            alternate?.encodeToByteArray(throwOnInvalidSequence = true),
+            target.encodeToByteArray(throwOnInvalidSequence = true), copy)
+    } catch (_: java.nio.charset.CharacterCodingException) {
+        MigrationResult.FAILED
     }
 
-    @OptIn(ExperimentalPathApi::class)
-    @JvmOverloads
-    fun copy(
-        source: Path, target: Path,
-        copyAction: CopyActionContext.(source: Path, target: Path) -> CopyActionResult = { src, dst ->
-            src.copyToIgnoringExistingDirectory(dst, false)
-        }
-    ): Boolean {
-        try {
-            target.createParentDirectories()
-        } catch (e: IOException) {
-            return false
-        }
-        var errorOccurred = false
-        try {
-            source.copyToRecursively(
-                target,
-                { source, target, exception ->
-                    Log.e(javaClass.name, "$source -> $target\n${exception.stackTraceToString()}")
-                    errorOccurred = true
-                    OnErrorResult.SKIP_SUBTREE
-                },
-                false,
-                copyAction
-            )
-        } catch (e: NoSuchFileException) {
-            errorOccurred = true
-        }
-        return !errorOccurred
-    }
+    fun move(source: Path, target: Path): Boolean =
+        migrate(source.toString(), null, target.toString(), false) == MigrationResult.MOVED
+
+    fun copy(source: Path, target: Path): Boolean =
+        migrate(source.toString(), null, target.toString(), true) == MigrationResult.COPIED
 
     @delegate:SuppressLint("SoonBlockedPrivateApi")
     val standardDirs: Array<String> by lazy {

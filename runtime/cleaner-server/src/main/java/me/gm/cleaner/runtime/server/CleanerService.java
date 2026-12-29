@@ -448,6 +448,12 @@ public class CleanerService extends ICleanerService.Stub {
     }
 
     @Override
+    public int migrate(String from, String alternate, String target, boolean copy) {
+        enforceManager(BuildConfig.DEBUG ? "migrate" : 39);
+        return RuntimeFileUtils.INSTANCE.migrate(from, alternate, target, copy);
+    }
+
+    @Override
     public boolean move(String from, String to) {
         enforceManager(BuildConfig.DEBUG ? "move" : 27);
         final var srcPath = Paths.get(from);

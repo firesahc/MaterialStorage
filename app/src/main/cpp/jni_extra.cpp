@@ -1,6 +1,7 @@
 #include "jni_extra.h"
 #include "obfuscate.h"
 #include "FileUtils.h"
+#include "Migration.h"
 #include "Mount.h"
 #include "ProcInfo.h"
 
@@ -18,6 +19,7 @@ jint JNI_OnLoad_Extra(JNIEnv *env, jclass clazz) {
     auto b = AY_OBFUSCATE("b"); // "b" - short method name
     auto c = AY_OBFUSCATE("c"); // "c" - short method name
     JNINativeMethod methods[] = {
+            {c, AY_OBFUSCATE("([B[B[BZ)I"), (void *) migrate},
             {b, AY_OBFUSCATE("(Ljava/lang/String;)I"),                     (void *) FileUtils::rm_dir}, // "(Ljava/lang/String;)I"
             {a, AY_OBFUSCATE( // "([Ljava/lang/String;I)Z"
                         "([Ljava/lang/String;I)Z"),                        (void *) FileUtils::auto_prepare_dirs},

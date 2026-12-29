@@ -100,4 +100,7 @@ interface ICleanerService {
 
     // Never fall back to legacy transaction 18 on older servers.
     void pruneUninstalledRecords() = 38;
+
+    // MigrationResult. Never retry via legacy move when the outcome is unknown.
+    int migrate(String from, @nullable String alternate, String target, boolean copy) = 39;
 }
