@@ -988,7 +988,7 @@ class MountWizard(private val packageInfo: PackageInfo) {
                     if (originList[index].first == pair.first) {
                         dirsNeedMigrate += pair.second
                     } else {
-                        dirOps += DirOp.create(originList[index].first, pair.first, packageName)
+                        dirOps += DirOp(originList[index].first, pair.first)
                     }
                 }
             }
@@ -997,16 +997,15 @@ class MountWizard(private val packageInfo: PackageInfo) {
             .map { dir ->
                 val oldMountedDir = RedirectReachabilityAnalyzer.mountedPath(oldList, dir)
                 val newMountedDir = RedirectReachabilityAnalyzer.mountedPath(newList, dir)
-                DirOp.create(oldMountedDir, newMountedDir, packageName)
+                DirOp(oldMountedDir, newMountedDir)
             }
             .plus(dirOps)
             .filterNot {
-                sdDir == it.from || RuntimeFileUtils.isStandardDirectory(
-                    it.from.substring(sdDir.length + File.separator.length)
-                )
+                it.from == sdDir || (RuntimeFileUtils.childOf(sdDir, it.from) &&
+                    RuntimeFileUtils.isStandardDirectory(it.from.substring(sdDir.length + 1)))
             }
             .filterNot {
-                RuntimeFileUtils.startsWith(it.from, it.to)
+                RuntimeFileUtils.startsWith(it.from, it.to) || RuntimeFileUtils.startsWith(it.to, it.from)
             }
             .distinct()
             .filter {
@@ -1016,49 +1015,7 @@ class MountWizard(private val packageInfo: PackageInfo) {
             .toList()
     }
 
-    sealed class DirOp(val from: String, val to: String, val checkByDefault: Boolean) {
-        class Move(from: String, to: String, checkByDefault: Boolean) :
-            DirOp(from, to, checkByDefault)
-
-        class Copy(from: String, to: String, checkByDefault: Boolean) :
-            DirOp(from, to, checkByDefault)
-
-        override fun hashCode(): Int {
-            var result = from.hashCode()
-            result = 31 * result + to.hashCode()
-            return result
-        }
-
-        override fun equals(other: Any?): Boolean {
-            if (this === other) return true
-            if (other !is DirOp) return false
-
-            if (from != other.from) return false
-            if (to != other.to) return false
-
-            return true
-        }
-
-        companion object {
-
-            fun create(from: String, to: String, packageName: String): DirOp {
-                val oldDirInternal = RuntimeFileUtils.isKnownAppDirPaths(from, packageName)
-                val newDirInternal = RuntimeFileUtils.isKnownAppDirPaths(to, packageName)
-                val oldDirExternal = !oldDirInternal
-                val newDirExternal = !newDirInternal
-                return when {
-                    oldDirInternal && newDirInternal -> Move(from, to, true)
-                    oldDirExternal && newDirExternal -> Move(from, to, true)
-                    oldDirInternal && newDirExternal -> Move(from, to, false)
-                    oldDirExternal && newDirInternal -> Move(from, to, true)
-                    else -> {
-                        Log.w("MountWizard", "unexpected dir state for $packageName: oldInternal=$oldDirInternal newInternal=$newDirInternal")
-                        Move(from, to, true)
-                    }
-                }
-            }
-        }
-    }
+    data class DirOp(val from: String, val to: String)
 }
 
 class RedirectAdapter(

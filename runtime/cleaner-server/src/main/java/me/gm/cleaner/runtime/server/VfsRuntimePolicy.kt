@@ -17,8 +17,11 @@ object VfsRuntimePolicy {
     @Volatile
     private var policySnapshot: RedirectPolicySnapshot? = null
 
-    // 刷新可能来自多个入口，只在挂载协调完成后推进已处理的记录策略。
+    // 刷新可能来自多个入口，只在挂载协调完成后确认记录与重定向任务。
     private val recordingChanges = RecordingMountChanges()
+
+    // 仅供心跳判断是否唤醒，执行前必须经 recordingChange 取得已安装的完整任务。
+    internal fun peekRecordingChange() = recordingChanges.pending()
 
     @Synchronized
     internal fun recordingChange() = recordingChanges.pending()
@@ -35,7 +38,10 @@ object VfsRuntimePolicy {
 
     @Synchronized
     fun stopPolicy(): RedirectPolicySnapshot =
-        RuntimePolicyProjector.projectStopped().also { policySnapshot = it }
+        RuntimePolicyProjector.projectStopped().also {
+            recordingChanges.stop()
+            policySnapshot = it
+        }
 
     fun updateCapabilities(capabilities: PlatformCapabilities) {
         platformCapabilities = capabilities
@@ -62,7 +68,7 @@ object VfsRuntimePolicy {
     }
 
     private fun install(snapshot: RedirectPolicySnapshot): RedirectPolicySnapshot {
-        recordingChanges.install(snapshot.behavior)
+        recordingChanges.install(snapshot)
         policySnapshot = snapshot
         return snapshot
     }

@@ -517,8 +517,6 @@ class StorageRedirectViewModel(private val application: Application, state: Save
         }
 
     // PERMISSIONS
-    val permissionToGrant: MutableMap<String, Int> = mutableMapOf()
-
     fun isRuntime(permission: String): Boolean = when {
         permission == Manifest.permission.READ_EXTERNAL_STORAGE ||
                 permission == Manifest.permission.WRITE_EXTERNAL_STORAGE ||

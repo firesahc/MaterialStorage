@@ -1,5 +1,5 @@
 // 独立 Android NDK 测试。包含实现以覆盖真实的等待、身份复核和回收路径。
-// 使用 Android API 29+ clang++，
+// 使用 Android API 26+ clang++（29+ 额外验证 fdsan），
 // 选项 -std=gnu++20 -ffunction-sections -fdata-sections
 // -Wl,--gc-sections -Iapp/src/main/cpp/include -static-libstdc++ -llog 编译。
 // 不挂载，不操作测试子进程以外的任何进程。
@@ -13,7 +13,9 @@ static int expected_fd = -1;
 static bool simulate_failure;
 static int simulated_setns(int fd, int type) {
     assert(type == CLONE_NEWNS && fd == expected_fd);
+#if __ANDROID_API__ >= 29
     assert(android_fdsan_get_owner_tag(fd) == 123);
+#endif
     errno = EPERM;
     return simulate_failure ? -1 : 0;
 }
@@ -46,6 +48,7 @@ static void enter_mutation(int fd) {
 }
 
 int main() {
+#if __ANDROID_API__ >= 29
     // 在隔离子进程构造标签残留，分别经过 setns 成功、失败路径。
     // 只替换 setns，用 /dev/null 真实执行 open 和 close，避免要求 Root。
     const auto tagged = run_child([](int) {
@@ -63,6 +66,7 @@ int main() {
         sys__exit(0);
     });
     assert(tagged.child_exit == 0 && tagged.child_signal == 0);
+#endif
     // ns/mnt 缺失但 PID 仍在，保留真实失败及原始 errno。
     const auto live = run_child([](int fd) { fail_namespace_entry(fd, getpid(), ENOENT); });
     assert(!strcmp(live.stage, "setns") && live.err == ENOENT && !live.namespace_dirty);
@@ -73,6 +77,14 @@ int main() {
                                                  nullptr, MountPhase::COMPLETED));
     });
     assert(good.ok == 0 && good.elapsed_ms >= 1200 && good.child_exit == 0);
+    const auto empty = run_child([](int fd) {
+        enter_mutation(fd);
+        mark_step(fd, ChildStep::Rules);
+        mark_step(fd, ChildStep::Result);
+        write_mount_status(fd, make_mount_status(0, "success", 0, -1, nullptr,
+                                                 nullptr, MountPhase::COMPLETED));
+    });
+    assert(empty.ok == 0 && !empty.namespace_dirty);
     const auto gone = run_child([](int) { sys__exit(42); });
     assert(!strcmp(gone.stage, "child_exited") && gone.child_exit == 42 && !gone.namespace_dirty);
     const auto bad = run_child([](int fd) { write(fd, "x", 1); });
@@ -99,7 +111,14 @@ int main() {
     const auto clean = run_child([](int) { sleep(5); });
     assert(!clean.namespace_dirty && clean.err == ETIMEDOUT);
     assert(clean.elapsed_ms >= 3000 && clean.elapsed_ms < 5000);
-    const auto dirty = run_child([](int fd) { enter_mutation(fd); sleep(18); });
+    // 持续发送子步骤也不能延长同一个阶段的 15 秒期限。
+    const auto dirty = run_child([](int fd) {
+        enter_mutation(fd);
+        for (int i = 0; i < 18; ++i) {
+            mark_step(fd, i % 2 ? ChildStep::Rules : ChildStep::Overlay);
+            sleep(1);
+        }
+    });
     assert(dirty.namespace_dirty && dirty.err == ETIMEDOUT);
     assert(dirty.elapsed_ms >= 15000 && dirty.elapsed_ms < 18000);
     assert(dirty.phase == static_cast<int>(MountPhase::BASELINE_READY));
@@ -118,7 +137,12 @@ int main() {
     assert(observedUid == getuid() && observedStart == start && start > 0);
     assert(!read_target_identity(child, getuid() + 1, &observedStart) && errno == ESTALE);
     MountStatus disposition{};
-    terminate_target_if_same(child, getuid(), start + 1, disposition);
+    const int slot = sys_open("/dev/null", O_RDONLY, 0);
+    assert(slot >= 0 && sys_close(slot) == 0);
+    for (int i = 0; i < 32; ++i) {
+        terminate_target_if_same(child, getuid(), start + 1, disposition);
+        assert(sys_open("/dev/null", O_RDONLY, 0) == slot && sys_close(slot) == 0);
+    }
     assert(!strcmp(disposition.disposition, "identity_changed") && kill(child, 0) == 0);
     terminate_target_if_same(child, getuid(), start, disposition);
     assert(!strcmp(disposition.disposition, "signal_sent"));

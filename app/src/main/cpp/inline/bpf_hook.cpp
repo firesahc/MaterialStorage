@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "bpf_hook.h"
+#include "bpf_interception.h"
 #include "fuse_policy.h"
 #include "xhook/xhook.h"
 #include "fuse_i.h"
@@ -60,17 +61,6 @@ namespace bpf_hook {
     static std::set<std::string> mountPoint = {};
     static std::shared_mutex mountPointMutex;
     static std::atomic_bool recordExternalAppSpecificStorage{false};
-
-    // 决策 D1 开关（保留兼容字段）：`fuse_bpf_fill_entries` 安装语义的记录策略门。
-    // 当前 Android 17 实现中，所有安装类调用本来就按既定策略拦截，
-    // REMOVE 永远放行，故本开关当前不改变 native 行为，仅保留配置/JNI/JSON 契约以备旧平台与扩展。
-    // 移除语义（bpf_fd < 0，即 BpfFd::REMOVE）只做移除、永不安装短路，放行它可保留平台
-    // “不把 bpf prog 残留在 Android/data/<pkg> inode 上”的不变量，故最高优先级绕过本开关。
-    // 有意与 PR #12 原始 D1 分歧：PR 原语义 blockAll=true 时连 REMOVE 一起拦，
-    // 会阻断系统生命周期清理造成残留；此处宣布保持稳定性契约，REMOVE 永远交由系统原实现，
-    // 开关仅控制安装类 entry 的拦截范围。若未来看到 blockAll=true 仍放行 REMOVE，属设计而非遗漏。
-    // 由 Java 侧策略快照驱动，经 commitPolicy 单次 JNI 下发。
-    static std::atomic_bool fuseBpfBlockAll{false};
 
     bool (*old_StartsWith)(std::string_view s, std::string_view prefix);
 
@@ -166,8 +156,7 @@ namespace bpf_hook {
     //         bpf_fd >= 0              → 安装 backing（内核短路，必须拦截才能让请求回到 FUSE daemon）
     //         bpf_fd < 0（REMOVE）     → 移除 inode 继承的 bpf prog（必须放行）
     //
-    // 因此这里以 fuse_bpf_fill_entries 为主拦截点，移除语义恒放行（最高优先级，不受 blockAll 影响），
-    // 安装语义按既定记录策略拦截；fuseBpfBlockAll 保留配置/JNI/JSON 契约，当前实现不改变该行为（决策 D1）。
+    // 因此在 fuse_bpf_fill_entries 中只按记录策略与请求身份决定是否拦截安装。
     void (*old_fuse_bpf_fill_entries)(const std::string &path, int bpf_fd,
                                       struct fuse_entry_param *e, int &backing_fd);
 
@@ -177,18 +166,8 @@ namespace bpf_hook {
             // 未捕获到原函数：宁可不装 BPF，也绝不能空指针跳转（会直接崩掉 MediaProvider）。
             return;
         }
-        // 移除语义（bpf_fd < 0，即 BpfFd::REMOVE）直接透传，最高优先级绕过 blockAll：
-        // 保留平台“不把 bpf prog 残留在 Android/data/<pkg> inode 上”的不变量。
-        if (bpf_fd < 0) {
-            return old_fuse_bpf_fill_entries(path, bpf_fd, e, backing_fd);
-        }
-        // 非移除语义：blockAll 或 bpf_fd >= 0 时按策略拦截（此处 bpf_fd >= 0 恒真，
-        // 保留 blockAll 显式表达策略语义，兼容旧平台与未来负值扩展）。
-        const bool interceptThisCall =
-                fuseBpfBlockAll.load(std::memory_order_relaxed) || bpf_fd >= 0;
-        if (interceptThisCall &&
-            (recordExternalAppSpecificStorage.load(std::memory_order_relaxed) ||
-             (fuse_req != nullptr && fuse_req->ctx.uid == 0))) {
+        if (interceptBacking(bpf_fd, recordExternalAppSpecificStorage.load(std::memory_order_relaxed),
+                             fuse_req)) {
             return;
         }
         return old_fuse_bpf_fill_entries(path, bpf_fd, e, backing_fd);
@@ -1168,27 +1147,10 @@ namespace bpf_hook {
         recordExternalAppSpecificStorage.store(value == JNI_TRUE, std::memory_order_relaxed);
     }
 
-    /** 决策 D1 开关：非移除语义的 BPF 拦截范围，变更时打 LOG 留痕便于排障。 */
-    void setFuseBpfBlockAll(JNIEnv *env, jclass clazz, jboolean value) {
-        const bool next = (value == JNI_TRUE);
-        const bool previous = fuseBpfBlockAll.exchange(next, std::memory_order_relaxed);
-        if (previous != next) {
-            // 该开关直接决定 BPF 拦截范围，属可观测的行为切换，变更时留痕便于排障。
-            LOGI("%s", (std::string(AY_OBFUSCATE("fuseBpfBlockAll=")) +
-                        (next ? "true" : "false")).c_str());
-        }
-    }
-
-    /**
-     * 单次 JNI 调用下发策略的三个维度：挂载点集合、记录偏好、BPF 拦截范围开关。
-     * 消除 Java 侧分次 JNI 调用时“新挂载点配旧偏好/旧开关”的不一致窗口。
-     * 注意：此处“单次下发”并非 CPU 原子事务，而是三次独立写入按固定顺序依次生效
-     *（setRecord -> setBlockAll -> setMountPoint）；任一解析异常保留上一份有效配置。
-     */
+    // 兼容旧 Hook 的 JNI 参数。当前实现始终放行 REMOVE，安装策略与旧开关无关。
     void commitPolicy(JNIEnv *env, jclass clazz, jobjectArray value, jboolean record,
-                      jboolean block_all) {
+                      jboolean /*block_all*/) {
         setRecordExternalAppSpecificStorage(env, clazz, record);
-        setFuseBpfBlockAll(env, clazz, block_all);
         setMountPoint(env, clazz, value);
     }
 }  // namespace bpf_hook

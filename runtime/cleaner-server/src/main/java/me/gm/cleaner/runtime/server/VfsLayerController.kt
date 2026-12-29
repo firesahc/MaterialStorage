@@ -19,6 +19,7 @@ import me.gm.cleaner.runtime.server.storage.StorageEventListenerDelegate
 import me.gm.cleaner.runtime.server.orchestrator.LayerId
 import me.gm.cleaner.runtime.server.orchestrator.LayerReport
 import me.gm.cleaner.runtime.server.orchestrator.LayerState
+import me.gm.cleaner.runtime.server.vfs.mount.RedirectView
 import java.io.File
 import java.util.TreeMap
 
@@ -65,11 +66,10 @@ class VfsLayerController {
                 observer.recordAll()
             }
             val capabilities = VfsRuntimePolicy.currentCapabilities()
-            if (capabilities.fuseAvailable && !capabilities.isFuseBpfEnabled) {
+            if (isJustMounted || capabilities.fuseAvailable && !capabilities.isFuseBpfEnabled) {
                 // 由原有后台重试队列复核存量进程，不能在存储回调线程逐个操作挂载。
                 VfsRuntimePolicy.currentPolicy()
                 VfsRuntimePolicy.recheckRecordingUser(mountUserId)
-                retryAfter = 0L
                 retryRecording()
             }
         }
@@ -84,25 +84,24 @@ class VfsLayerController {
         observer.mountedStorage.remove(mountUserId)
     }
 
-    private var lastAttempt: RecordingMountChanges.Change? = null
-    private var attempts = 0
-    @Volatile private var retryAfter = Long.MAX_VALUE
+    private class Work(val change: RecordingMountChanges.Change) {
+        val batch = MountReconciliation()
+        val retry = MountRetryWindow()
+    }
+
+    @Volatile private var work: Work? = null
     private val retryQueued = java.util.concurrent.atomic.AtomicBoolean()
 
     fun retryRecording() {
-        if (android.os.SystemClock.elapsedRealtime() < retryAfter ||
-            !retryQueued.compareAndSet(false, true)) return
-        // 心跳只投递，避免消费线程等待配置刷新和整批挂载。
+        val pending = VfsRuntimePolicy.peekRecordingChange() ?: return
+        val active = work
+        if (active?.change === pending && !active.retry.due(android.os.SystemClock.elapsedRealtime())) return
+        if (!retryQueued.compareAndSet(false, true)) return
         java.util.concurrent.ForkJoinPool.commonPool().execute {
             try {
-                synchronized(this) {
-                    if (android.os.SystemClock.elapsedRealtime() >= retryAfter &&
-                        VfsRuntimePolicy.recordingChange() != null) {
-                        reconcileRecording(emptySet())
-                    }
-                }
+                reconcileRecording()
             } catch (failure: Exception) {
-                android.util.Log.w("MC_REDIRECT", "Recording mount retry failed", failure)
+                android.util.Log.w("MC_REDIRECT", "Mount reconciliation failed", failure)
             } finally {
                 retryQueued.set(false)
             }
@@ -110,32 +109,27 @@ class VfsLayerController {
     }
 
     @Synchronized
-    fun reconcileRecording(redirects: Set<String>): Boolean {
-        val change = VfsRuntimePolicy.recordingChange()
-        val platform = VfsRuntimePolicy.currentCapabilities()
-        if (change == null || !platform.fuseAvailable || platform.isFuseBpfEnabled) {
-            if (redirects.isNotEmpty()) remount(redirects.toTypedArray())
-        } else {
-            if (lastAttempt !== change) attempts = 0
-            lastAttempt = change
-            retryAfter = if (++attempts >= 4) Long.MAX_VALUE else android.os.SystemClock.elapsedRealtime() + when (attempts) {
-                1 -> 2000L
-                2 -> 5000L
-                else -> 15000L
+    fun reconcileRecording(): Boolean {
+        val change = VfsRuntimePolicy.recordingChange() ?: return true
+        val task = work?.takeIf { it.change === change } ?: Work(change).also { work = it }
+        if (!task.retry.due(android.os.SystemClock.elapsedRealtime())) return false
+        task.retry.begin()
+        try {
+            val platform = VfsRuntimePolicy.currentCapabilities()
+            val recording = platform.fuseAvailable && !platform.isFuseBpfEnabled
+            if (recording || change.redirectPackages.isNotEmpty()) {
+                val observer = checkNotNull(ObserverManager.getObserver(BaseProcessObserver::class.java))
+                if (!observer.reconcileRecording(change, task.batch, recording, platform.mediaProviderPackageName)) {
+                    android.util.Log.w("MC_REDIRECT", "Mounts pending attempt=${task.retry.attempts} stage=${task.batch.reason}")
+                    return false
+                }
             }
-            val observer = checkNotNull(ObserverManager.getObserver(BaseProcessObserver::class.java))
-            if (!observer.reconcileRecording(change, redirects, platform.mediaProviderPackageName)) {
-                android.util.Log.w("MC_REDIRECT", "Recording mounts pending attempt=$attempts")
-                return false
-            }
+            VfsRuntimePolicy.acknowledgeRecording(change)
+            work = null
+            return VfsRuntimePolicy.recordingChange() == null
+        } finally {
+            if (work === task) task.retry.failed(android.os.SystemClock.elapsedRealtime())
         }
-        if (change != null) VfsRuntimePolicy.acknowledgeRecording(change)
-        retryAfter = Long.MAX_VALUE
-        lastAttempt = null
-        // 挂卷回调可能与上一轮复核并发，不能覆盖新任务的唤醒时间。
-        if (VfsRuntimePolicy.recordingChange() == null) return true
-        retryAfter = 0L
-        return false
     }
 
     fun remount(packageNames: Array<String>) {
@@ -164,7 +158,7 @@ class VfsLayerController {
         val startUpAwarePids = observer.getStartUpAwarePids(packageName)
         val processes = selectProcesses(flags, startUpAwarePids)
         val mountFailedPids = observer.getMountFailedPids()
-        val mkdir = observer.getMountedPackages().contains(packageName)
+        val preparationFailures = observer.getPreparationFailures()
         // 只有已配置重定向的包才走 uid 权威判定，非重定向包保持 pkgList 语义，
         // 避免把不在重定向配置中的查询误判成没有进程。
         val uidMappingReady = VfsRuntimePolicy.getStorageRedirectPackages()
@@ -186,7 +180,7 @@ class VfsLayerController {
                     userId,
                     startUpAwarePids,
                     mountFailedPids,
-                    mkdir,
+                    preparationFailures,
                 ))
                 userIds.add(userId)
             }
@@ -232,7 +226,7 @@ class VfsLayerController {
             ?: return empty
         val startUpAwarePids = observer.getAllStartUpAwarePids()
         val mountFailedPids = observer.getMountFailedPids()
-        val mountedPackages = observer.getMountedPackages()
+        val preparationFailures = observer.getPreparationFailures()
         val srPackages = VfsRuntimePolicy.getStorageRedirectPackages()
         val processes = selectProcesses(flags, startUpAwarePids)
         // 映射就绪用 uid 权威归属，未就绪保守回退 pkgList，绝不直接返回空。
@@ -261,7 +255,7 @@ class VfsLayerController {
                     userId,
                     startUpAwarePids,
                     mountFailedPids,
-                    mountedPackages.contains(packageName),
+                    preparationFailures,
                 )
                 val status = statuses.getOrPut(packageName) { MutablePackageStatus() }
                 status.pids.add(procInfo.pid)
@@ -286,7 +280,10 @@ class VfsLayerController {
             val lastMountErrorCode = observer.getLastMountErrorCode()
             // 同一次普查采样复用：分母与 srStatus 明细同源，诊断失败不改行为。
             val census = runCatching { collectCensus(now) }.getOrNull()
-            val state = if (mountFailedPids > 0) {
+            val pending = VfsRuntimePolicy.recordingChange()
+            val task = work?.takeIf { it.change === pending }
+            val exhausted = task?.retry?.exhausted == true
+            val state = if (mountFailedPids > 0 || exhausted) {
                 LayerState.DEGRADED
             } else {
                 LayerState.HEALTHY
@@ -304,7 +301,10 @@ class VfsLayerController {
                 },
                 metrics = mapOf(
                     "started" to "true",
-                    "recordingMountPending" to (VfsRuntimePolicy.recordingChange() != null).toString(),
+                    "recordingMountPending" to (pending != null).toString(),
+                    "mountReconcileAttempts" to (task?.retry?.attempts ?: 0).toString(),
+                    "mountReconcileReason" to task?.batch?.reason.orEmpty(),
+                    "mountReconcileExhausted" to exhausted.toString(),
                     "configuredPackages" to VfsRuntimePolicy
                         .getStorageRedirectPackages()
                         .size
@@ -347,22 +347,26 @@ class VfsLayerController {
     }
 
     private fun switchAppDataDirOwnersAsync() {
-        Thread {
-            for (userId in SystemService.getUserIdsNoThrow()) {
-                for (packageName in VfsRuntimePolicy.getStorageRedirectPackages()) {
-                    val ai = SystemService.getApplicationInfoNoThrow(packageName, 0, userId)
-                        ?: continue
-                    RuntimeFileUtils.switch_owner(
-                        RuntimeFileUtils.getPathAsUser(
-                            RuntimeFileUtils.buildExternalStorageAppDataDirs(packageName).path,
-                            userId,
-                        ),
-                        ai.uid,
-                        true,
+        Thread({
+            // BPF bypass 会覆盖整个 Android/data 视图，不能只检查规则文本是否含包目录。
+            val users = SystemService.getUserIdsNoThrow().toSet()
+            val policy = VfsRuntimePolicy.currentPolicy()
+            for ((pkg, byUser) in policy.storage.redirectRules) {
+                for (user in byUser.keys) {
+                    if (user !in users || VfsRuntimePolicy.getMountPlan(pkg, user, policy) == null) continue
+                    val info = SystemService.getPackageInfoNoThrow(pkg, 0, user) ?: continue
+                    val app = info.applicationInfo ?: continue
+                    if (!isFuseBpfEnabled()) return@Thread
+                    // PMS 查询和前一项遍历都可能耗时。按当前快照再次确认此包仍有有效计划。
+                    val path = ownerRepairPath(pkg, user, info.packageName, app.uid,
+                        VfsRuntimePolicy.currentPolicy()) ?: continue
+                    val actual = RuntimeFileUtils.getPathAsUser(
+                        RuntimeFileUtils.buildExternalStorageAppDataDirs(pkg).path, user,
                     )
+                    if (path == actual) RuntimeFileUtils.switch_owner(path, app.uid, true)
                 }
             }
-        }.start()
+        }, "BpfOwnerRepair").start()
     }
 
     /**
@@ -412,19 +416,29 @@ class VfsLayerController {
         userId: Int,
         startUpAwarePids: Set<ProcessKey>,
         mountFailedPids: Set<ProcessKey>,
-        mkdir: Boolean,
+        preparationFailures: Set<ProcessKey>,
     ): Int {
         val key = (sample as? ProcessSample.Live)?.key ?: return PackageStatus.PID_FLAG_UNKNOWN
         val pid = key.pid
-        val targets = VfsRuntimePolicy.getMountTargets(packageName, userId)
-        var pidFlag = if (targets.isEmpty()) {
+        val plan = VfsRuntimePolicy.getMountPlan(packageName, userId)
+        val targets = plan?.targets.orEmpty()
+        var pidFlag = if (plan == null || targets.isEmpty()) {
             // 该 (package,user) 无挂载目标：已观测但不在管理范围，不进 managed 分母。
             PackageStatus.PID_FLAG_UNMANAGED
         } else {
-            val mounts = RuntimeFileUtils.check_mounts(pid, targets.toTypedArray())
+            // 只有来源与最终可见目标同时匹配才报告已挂载。异常时保留原有部分挂载和删除诊断。
+            val flag = when (RedirectView.read(pid, userId, plan.sources.zip(targets))) {
+                RedirectView.MATCH -> PackageStatus.PID_FLAG_MOUNTED
+                RedirectView.UNKNOWN -> PackageStatus.PID_FLAG_UNKNOWN
+                RedirectView.MISMATCH -> {
+                    val legacy = PidMountClassifier.classify(targets.size,
+                        RuntimeFileUtils.check_mounts(pid, targets.toTypedArray()))
+                    if (legacy == PackageStatus.PID_FLAG_MOUNTED) PackageStatus.PID_FLAG_OVERRIDE else legacy
+                }
+            }
             // /proc 读取期间若 PID 被复用，不能把新进程的挂载点归给原进程。
             if (!sample.stillCurrent(ProcessSample.read(pid, key.uid))) return PackageStatus.PID_FLAG_UNKNOWN
-            PidMountClassifier.classify(targets.size, mounts)
+            flag
         }
         if (startUpAwarePids.contains(key)) {
             pidFlag = pidFlag or PackageStatus.PID_FLAG_STARTUP_AWARE
@@ -432,7 +446,7 @@ class VfsLayerController {
         if (mountFailedPids.contains(key)) {
             pidFlag = pidFlag or PackageStatus.PID_FLAG_MOUNT_FAILED
         }
-        if (!mkdir) {
+        if (key in preparationFailures) {
             pidFlag = pidFlag or PackageStatus.PID_FLAG_MKDIR_FAILED
         }
         return normalizePidFlag(pidFlag, pid)

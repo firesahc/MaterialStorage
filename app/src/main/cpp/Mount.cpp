@@ -1,11 +1,13 @@
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
 #include <ios>
 #include <jni.h>
-#include <mutex>
+#include <memory>
+#include <new>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -27,6 +29,8 @@
 #include "obfs-string.h"
 #include "include/mount_transaction_policy.h"
 #include "Mount.h"
+#include "include/recording_source.h"
+#include "include/mount_identity.h"
 
 using android::base::StringPrintf;
 
@@ -105,7 +109,9 @@ static void copy_status_value(char *destination, size_t size, const char *value)
         destination[0] = '\0';
         return;
     }
-    snprintf(destination, size, "%s", value);
+    const size_t length = strnlen(value, size - 1);
+    memcpy(destination, value, length);
+    destination[length] = 0;
 }
 
 static MountStatus make_mount_status(int ok, const char *stage, int err = 0, int index = -1,
@@ -147,6 +153,23 @@ static void write_mount_progress(int fd, MountPhase phase, int index = -1) {
         if (TEMP_FAILURE_RETRY(recv(fd, &ack, 1, 0)) != 1 || ack != 1) sys__exit(2);
     }
 }
+
+// 调试标记与阶段协议正交。丢失标记不影响事务，不触发 ACK，也不刷新阶段预算。
+enum class ChildStep : unsigned {
+    Identity, MountInfo, Baseline, Recovery, Overlay, Rules, Rollback, Result, Count
+};
+#ifndef NDEBUG
+struct StepPacket { unsigned magic; ChildStep step; };
+constexpr unsigned kStepMagic = 0x4d435354;
+static void mark_step(int sock, ChildStep step) {
+    const int saved = errno;
+    const StepPacket packet{kStepMagic, step};
+    send(sock, &packet, sizeof(packet), MSG_NOSIGNAL | MSG_DONTWAIT);
+    errno = saved;
+}
+#else
+static void mark_step(int, ChildStep) {}
+#endif
 
 static std::string json_escape(const char *value) {
     std::ostringstream out;
@@ -206,15 +229,18 @@ static bool is_storage_path(const char *path) {
     if (path == nullptr) {
         return false;
     }
-    const std::string storage = "/storage/"_iobfs.c_str();
-    if (strncmp(path, storage.c_str(), storage.size()) != 0) {
+    constexpr char storage[] = "/storage/";
+    if (strncmp(path, storage, sizeof(storage) - 1) != 0) {
         return false;
     }
     for (const char *p = path; *p != '\0'; ++p) {
+        // Modified UTF-8 用 C0 80 表示 Java 字符串中的空字符。
+        if (static_cast<unsigned char>(*p) == 0xc0 &&
+            static_cast<unsigned char>(p[1]) == 0x80) return false;
         if (*p != '/') {
             continue;
         }
-        if (p[1] == '/') {
+        if (!p[1] || p[1] == '/') {
             return false;
         }
         if (p[1] == '.' && (p[2] == '/' || p[2] == '\0')) {
@@ -253,8 +279,10 @@ static ZygoteWaitResult classify_target_path_error(int pid, int error) {
     if (!is_target_gone_errno(error)) {
         return ZygoteWaitResult::ERROR;
     }
-    const std::string proc_path = StringPrintf("/proc/%d"_iobfs.c_str(), pid);
-    if (access(proc_path.c_str(), F_OK) == 0) {
+    char proc_path[sizeof("/proc/") + 11] = "/proc/";
+    auto end = std::to_chars(proc_path + sizeof("/proc/") - 1, proc_path + sizeof(proc_path) - 1, pid);
+    *end.ptr = 0;
+    if (access(proc_path, F_OK) == 0) {
         return ZygoteWaitResult::ERROR;
     }
     return is_target_gone_errno(errno) ? ZygoteWaitResult::GONE
@@ -408,6 +436,9 @@ static MountStatus await_mount_result(int fd, pid_t child) {
     };
     MountStatus status{};
     bool got_result = false;
+#ifndef NDEBUG
+    ChildStep last_step = ChildStep::Count;
+#endif
     for (;;) {
         const int phase_ms = 1000 * mount_transaction::timeout_seconds(
                 static_cast<mount_transaction::Phase>(phase));
@@ -435,6 +466,16 @@ static MountStatus await_mount_result(int fd, pid_t child) {
             status = failure("child_exited", EPIPE);
             break;
         }
+#ifndef NDEBUG
+        if (size == sizeof(StepPacket)) {
+            StepPacket packet{};
+            memcpy(&packet, &message, sizeof(packet));
+            if (packet.magic == kStepMagic && packet.step < ChildStep::Count) {
+                last_step = packet.step;
+                continue;
+            }
+        }
+#endif
         if (size != sizeof(message) || message.schema_version != kMountStatusSchemaVersion) {
             status = failure("child_protocol_error", EPROTO);
             break;
@@ -471,93 +512,16 @@ static MountStatus await_mount_result(int fd, pid_t child) {
     status.elapsed_ms = static_cast<int>(mount_now_ms() - started);
     close(fd);
     reap_mount_child(child, status, !got_result && strcmp(status.stage, "child_exited") != 0);
+#ifndef NDEBUG
+    if (!got_result) {
+        constexpr const char *names[] = {"identity", "mountinfo", "baseline", "recovery", "overlay",
+                                         "rules", "rollback", "result", "unknown"};
+        static_assert(sizeof(names) / sizeof(*names) == static_cast<unsigned>(ChildStep::Count) + 1);
+        LOGE("mount child=%d phase=%s index=%d lastStep=%s elapsed=%dms", child,
+             mount_phase_name(phase), index, names[static_cast<unsigned>(last_step)], status.elapsed_ms);
+    }
+#endif
     return status;
-}
-
-/// 解析 /proc/<pid>/stat 第 22 字段（starttime）：PID 被系统复用后该值必然变化。
-static bool read_process_start_time(pid_t pid, unsigned long long *start_time) {
-    if (pid <= 0 || start_time == nullptr) {
-        errno = EINVAL;
-        return false;
-    }
-    char path[64];
-    snprintf(path, sizeof(path), "/proc/%d/stat", pid);
-    const int fd = TEMP_FAILURE_RETRY(sys_open(path, O_RDONLY | O_CLOEXEC, 0));
-    if (fd < 0) return false;
-    char stat[4096];
-    const ssize_t length = TEMP_FAILURE_RETRY(sys_read(fd, stat, sizeof(stat) - 1));
-    const int saved_errno = errno;
-    sys_close(fd);
-    if (length <= 0) {
-        errno = length < 0 ? saved_errno : EIO;
-        return false;
-    }
-    stat[length] = '\0';
-    // comm 字段可含空格与括号，从最后一个 ')' 之后开始才是数字字段。
-    char *cursor = strrchr(stat, ')');
-    if (cursor == nullptr || cursor[1] != ' ') {
-        errno = EINVAL;
-        return false;
-    }
-    cursor += 2;
-    for (int field = 3; field <= 22; ++field) {
-        while (*cursor == ' ') ++cursor;
-        if (*cursor == '\0') break;
-        char *end = cursor;
-        while (*end != '\0' && *end != ' ') ++end;
-        if (field == 22) {
-            const char saved = *end;
-            *end = '\0';
-            char *parse_end = nullptr;
-            errno = 0;
-            const unsigned long long value = strtoull(cursor, &parse_end, 10);
-            *end = saved;
-            if (errno != 0 || parse_end == cursor || parse_end != end || value == 0) {
-                errno = EINVAL;
-                return false;
-            }
-            *start_time = value;
-            return true;
-        }
-        cursor = end;
-    }
-    errno = EINVAL;
-    return false;
-}
-
-static bool read_process_uid(pid_t pid, uid_t *uid) {
-    if (pid <= 0 || uid == nullptr) {
-        errno = EINVAL;
-        return false;
-    }
-    char path[64];
-    snprintf(path, sizeof(path), "/proc/%d/status", pid);
-    const int fd = TEMP_FAILURE_RETRY(sys_open(path, O_RDONLY | O_CLOEXEC, 0));
-    if (fd < 0) return false;
-    char status[4096];
-    const ssize_t length = TEMP_FAILURE_RETRY(sys_read(fd, status, sizeof(status) - 1));
-    const int saved_errno = errno;
-    sys_close(fd);
-    if (length <= 0) {
-        errno = length < 0 ? saved_errno : EIO;
-        return false;
-    }
-    status[length] = '\0';
-    const char *line = strstr(status, "\nUid:\t");
-    if (line == nullptr) {
-        errno = EINVAL;
-        return false;
-    }
-    line += strlen("\nUid:\t");
-    char *end = nullptr;
-    errno = 0;
-    const unsigned long value = strtoul(line, &end, 10);
-    if (errno != 0 || end == line || value > INT_MAX || (*end != '\t' && *end != ' ')) {
-        errno = EINVAL;
-        return false;
-    }
-    *uid = static_cast<uid_t>(value);
-    return true;
 }
 
 /// 双读收敛的目标身份采集：前后 starttime 一致且 UID 匹配才采信，
@@ -626,7 +590,9 @@ static void terminate_target_if_same(pid_t pid, uid_t uid, unsigned long long ex
         // 兼容旧客户端。true 表示原目标已处置，无须追加整包强停。
         status.target_terminated = resolved;
     };
-    android::base::unique_fd handle(static_cast<int>(syscall(__NR_pidfd_open, pid, 0)));
+    // 内置 DefaultCloser 在 API 29 以下不会关闭描述符。
+    struct PidFdCloser { static void Close(int fd) { ::close(fd); } };
+    android::base::unique_fd_impl<PidFdCloser> handle(static_cast<int>(syscall(__NR_pidfd_open, pid, 0)));
     const int open_error = errno;
     if (handle.get() < 0 && open_error == ESRCH) return record("already_gone", true);
     unsigned long long observed = 0;
@@ -648,55 +614,15 @@ static void terminate_target_if_same(pid_t pid, uid_t uid, unsigned long long ex
     record("signal_failed", false, errno);
 }
 
-// 只识别当前用户同一 FUSE 卷的可逆叠挂。未知布局不操作源挂载。
-enum class RecordingSource { ORIGINAL, OVERLAY, ABSENT, UNKNOWN };
-
-static RecordingSource recording_source(const std::string &target, uid_t user) {
-    FILE *info = fopen("/proc/self/mountinfo", "re");
-    if (!info) return RecordingSource::UNKNOWN;
-    const auto volume = StringPrintf("/mnt/user/%d/emulated", user);
-    const auto root = StringPrintf("/%d/Android/data", user);
-    int lower = -1, upperParent = -2, count = 0;
-    std::string fuseDevice, overlayDevice;
-    char *line = nullptr;
-    size_t length = 0;
-    while (getline(&line, &length, info) >= 0) {
-        if (!strstr(line, volume.c_str())) continue;
-        int id, parent;
-        char path[128], source[128], device[32];
-        if (sscanf(line, "%d %d %31s %127s %127s", &id, &parent, device, source, path) != 5) continue;
-        const bool fuse = strstr(line, " - fuse /dev/fuse ") != nullptr;
-        if (volume == path && fuse) fuseDevice = device;
-        if (target != path) continue;
-        ++count;
-        if (fuse && root == source) {
-            upperParent = parent;
-            overlayDevice = device;
-        } else if ((strstr(line, " - f2fs ") || strstr(line, " - ext4 ")) &&
-                   (root == source || "/media" + root == source)) {
-            lower = id;
-        }
-    }
-    const bool complete = feof(info) && !ferror(info);
-    free(line);
-    fclose(info);
-    if (!complete) return RecordingSource::UNKNOWN;
-    if (count == 0) return RecordingSource::ABSENT;
-    if (lower > 0 && count == 1) return RecordingSource::ORIGINAL;
-    if (lower > 0 && count == 2 && lower == upperParent && overlayDevice == fuseDevice)
-        return RecordingSource::OVERLAY;
-    return RecordingSource::UNKNOWN;
-}
-
 /// 从用户源视图重建 /storage，保留原挂载子树。
 static MountStatus restore_storage_baseline(bool useSdcardFs, const std::string &storage,
                                             const std::string &storageSource,
                                             const std::string &userSource) {
     if (TEMP_FAILURE_RETRY(
-            umount2("/storage/"_iobfs.c_str(), UMOUNT_NOFOLLOW | MNT_DETACH)) < 0 &&
+            umount2(storage.c_str(), UMOUNT_NOFOLLOW | MNT_DETACH)) < 0 &&
         errno != EINVAL && errno != ENOENT) {
         return make_mount_status(-1, "unmount_storage", errno, -1, nullptr,
-                                 "/storage/"_iobfs.c_str(), MountPhase::MUTATING_BASELINE);
+                                 storage.c_str(), MountPhase::MUTATING_BASELINE);
     }
     if (useSdcardFs) {
         if (TEMP_FAILURE_RETRY(
@@ -752,6 +678,215 @@ static bool switch_mnt_ns(const char *path) {
 }
 
 namespace Mount {
+    // 只由父进程填充和释放。规则按原顺序独立保存，包括重复项和 PRESERVE。
+    struct PreparedRule {
+        std::unique_ptr<char[]> source;
+        std::unique_ptr<char[]> target;
+    };
+
+    static int prepare_path(JNIEnv *env, jobjectArray array, int index, const char *prefix,
+                            std::unique_ptr<char[]> &out) {
+        const auto value = static_cast<jstring>(env->GetObjectArrayElement(array, index));
+        if (!value) return env->ExceptionCheck() ? ENOMEM : EINVAL;
+        const char *path = env->GetStringUTFChars(value, nullptr);
+        int error = 0;
+        if (!path) {
+            error = ENOMEM;
+        } else {
+            const size_t skip = prefix ? sizeof("/storage") - 1 : 0;
+            const size_t base = prefix ? strlen(prefix) : 0;
+            const size_t length = strnlen(path, PATH_MAX);
+            if (length >= PATH_MAX) error = ENAMETOOLONG;
+            else if (!is_storage_path(path)) error = EINVAL;
+            else if (base + length - skip >= PATH_MAX) error = ENAMETOOLONG;
+            else {
+                out.reset(new (std::nothrow) char[base + length - skip + 1]);
+                if (!out) error = ENOMEM;
+                else {
+                    if (prefix) memcpy(out.get(), prefix, base);
+                    memcpy(out.get() + base, path + skip, length - skip + 1);
+                }
+            }
+            env->ReleaseStringUTFChars(value, path);
+        }
+        env->DeleteLocalRef(value);
+        return error;
+    }
+
+    struct MountPaths {
+        bool useSdcardFs;
+        uid_t user;
+        std::string namespace_path, storage, storageSource, userSource;
+        std::string androidDataFuseDir, androidObbFuseDir;
+        std::string androidDataDir, androidObbDir, androidDataSourceDir, androidObbSourceDir;
+    };
+
+    // 原始 fork 后仅借用父进程准备好的数据。禁止 JNI、动态分配、stdio 和日志调用。
+    [[noreturn]] static void execute_mount_child(int sock, pid_t pid, uid_t uid,
+                                                unsigned long long target_start_time,
+                                                bool unmountDataRestriction, bool fuseBypass,
+                                                const MountPaths &paths, const PreparedRule *rules,
+                                                int count) {
+        mark_step(sock, ChildStep::Identity);
+        if (!switch_mnt_ns(paths.namespace_path.c_str())) {
+            fail_namespace_entry(sock, pid, errno);
+        }
+        // setns 后二次确认身份：采集与进入之间目标若死亡且 PID 被复用，
+        // 继续操作会把挂载打进无关进程的 namespace。
+        unsigned long long confirmed_start_time = 0;
+        if (!read_target_identity(pid, static_cast<uid_t>(uid), &confirmed_start_time)) {
+            const TargetIdentityFailure failure =
+                    classify_target_identity_failure(pid, errno);
+            fail_child(sock, failure.stage, failure.error, -1, nullptr, nullptr,
+                       MountPhase::NAMESPACE_ENTERED);
+        }
+        if (confirmed_start_time != target_start_time) {
+            // 成功读取到的身份锚点不同，明确作为已确认的 PID 身份替换处理。
+            fail_child(sock, "target_identity", ESTALE, -1, nullptr, nullptr,
+                       MountPhase::NAMESPACE_ENTERED);
+        }
+#ifdef REMOUNT_STORAGE
+        write_mount_progress(sock, MountPhase::NAMESPACE_ENTERED);
+        // 必须先恢复源视图，再递归复制 /mnt/user。重复启用不叠加新的覆盖层。
+        mark_step(sock, ChildStep::MountInfo);
+        const auto recording = paths.useSdcardFs || fuseBypass ? RecordingSource::ABSENT
+                : recording_source(paths.androidDataFuseDir.c_str(), paths.user);
+        if (recording == RecordingSource::UNKNOWN && unmountDataRestriction) {
+            fail_child(sock, "recording_source_unknown", EINVAL, -1, nullptr,
+                       paths.androidDataFuseDir.c_str(), MountPhase::NAMESPACE_ENTERED);
+        }
+        write_mount_progress(sock, MountPhase::MUTATING_BASELINE);
+        const bool overlay = recording == RecordingSource::OVERLAY;
+        if (overlay && !unmountDataRestriction &&
+            TEMP_FAILURE_RETRY(umount2(paths.androidDataFuseDir.c_str(), UMOUNT_NOFOLLOW | MNT_DETACH))) {
+            fail_child(sock, "restore_recording_source", errno, -1, nullptr,
+                       paths.androidDataFuseDir.c_str(), MountPhase::MUTATING_BASELINE);
+        }
+        mark_step(sock, ChildStep::Baseline);
+        const auto baseline = restore_storage_baseline(
+                paths.useSdcardFs, paths.storage, paths.storageSource, paths.userSource);
+        if (baseline.ok != 0) {
+            // 首次恢复失败时再尝试一次，尽量避免目标 namespace 留在无 /storage 状态。
+            mark_step(sock, ChildStep::Recovery);
+            const auto recovery = restore_storage_baseline(
+                    paths.useSdcardFs, paths.storage, paths.storageSource, paths.userSource);
+            if (recovery.ok != 0) {
+                fail_child(sock, "baseline_recovery_failed", recovery.err, recovery.index,
+                           recovery.source, recovery.target, MountPhase::MUTATING_BASELINE,
+                           true);
+            }
+            write_mount_progress(sock, MountPhase::BASELINE_READY);
+            fail_child(sock, baseline.stage, baseline.err, baseline.index,
+                       baseline.source, baseline.target, MountPhase::MUTATING_BASELINE);
+        }
+        write_mount_progress(sock, MountPhase::BASELINE_READY);
+
+        // 变异阶段按标记撤销源路径覆盖，再重建 /storage。
+        bool dataOverlayMounted = false;
+        bool obbBypassMounted = false;
+
+        const auto rollback_and_fail = [&](const char *stage, int err, int index = -1,
+                                           const char *source = nullptr,
+                                           const char *target = nullptr) -> void {
+            write_mount_progress(sock, MountPhase::ROLLING_BACK);
+            // 撤销覆盖失败时，即使后续 baseline 恢复成功也必须报告污染。
+            int cleanupError = 0;
+            if (dataOverlayMounted) {
+                if (TEMP_FAILURE_RETRY(
+                        umount2(paths.androidDataFuseDir.c_str(), UMOUNT_NOFOLLOW | MNT_DETACH)) != 0 &&
+                    errno != EINVAL && errno != ENOENT) {
+                    if (!cleanupError) cleanupError = errno;
+                }
+            }
+            if (obbBypassMounted) {
+                if (TEMP_FAILURE_RETRY(
+                        umount2(paths.androidObbFuseDir.c_str(), UMOUNT_NOFOLLOW | MNT_DETACH)) != 0 &&
+                    errno != EINVAL && errno != ENOENT) {
+                    if (!cleanupError) cleanupError = errno;
+                }
+            }
+            mark_step(sock, ChildStep::Rollback);
+            const auto rollback = restore_storage_baseline(
+                    paths.useSdcardFs, paths.storage, paths.storageSource, paths.userSource);
+            const bool namespace_dirty = rollback.ok != 0 || cleanupError != 0;
+            if (namespace_dirty) {
+                fail_child(sock, "namespace_rollback_failed",
+                           rollback.ok != 0 ? rollback.err : cleanupError,
+                           index, source, target, MountPhase::ROLLING_BACK, true);
+            }
+            write_mount_progress(sock, MountPhase::BASELINE_READY);
+            fail_child(sock, stage, err, index, source, target, MountPhase::APPLYING_RULES);
+        };
+
+        mark_step(sock, ChildStep::Overlay);
+        // 专属目录覆盖只作用于当前进程的挂载视图。
+        if (!paths.useSdcardFs) {
+            // unmount /Android/data to intercept filesystem operations in app-specific dir.
+            if (unmountDataRestriction && recording == RecordingSource::ORIGINAL) {
+                // 只移除 /storage 副本中的直挂。用露出的 FUSE 目录覆盖源路径，
+                // 保留该进程原有的下层挂载及其隔离属性，关闭时只需弹出覆盖层。
+                if (TEMP_FAILURE_RETRY(
+                        umount2(paths.androidDataDir.c_str(), UMOUNT_NOFOLLOW | MNT_DETACH)) == 0) {
+                    if (TEMP_FAILURE_RETRY(mount(paths.androidDataDir.c_str(), paths.androidDataFuseDir.c_str(),
+                                                 nullptr, MS_BIND, nullptr))) {
+                        rollback_and_fail("recording_source_overlay", errno, -1,
+                                          paths.androidDataDir.c_str(), paths.androidDataFuseDir.c_str());
+                    }
+                    dataOverlayMounted = true;
+                } else {
+                    rollback_and_fail("unmount_data_restriction_storage", errno, -1,
+                                      nullptr, paths.androidDataDir.c_str());
+                }
+            }
+            if (fuseBypass) {
+                if (TEMP_FAILURE_RETRY(
+                        mount(paths.androidDataSourceDir.c_str(), paths.androidDataFuseDir.c_str(), nullptr,
+                              MS_BIND | MS_REC, nullptr))) {
+                    rollback_and_fail("fuse_bypass_data_source", errno, -1,
+                                      paths.androidDataSourceDir.c_str(),
+                                      paths.androidDataFuseDir.c_str());
+                }
+                dataOverlayMounted = true;
+                if (TEMP_FAILURE_RETRY(
+                        mount(paths.androidObbSourceDir.c_str(), paths.androidObbFuseDir.c_str(), nullptr,
+                              MS_BIND | MS_REC, nullptr))) {
+                    rollback_and_fail("fuse_bypass_obb_source", errno, -1,
+                                      paths.androidObbSourceDir.c_str(), paths.androidObbFuseDir.c_str());
+                }
+                obbBypassMounted = true;
+
+                if (TEMP_FAILURE_RETRY(
+                        mount(paths.androidDataFuseDir.c_str(), paths.androidDataDir.c_str(), nullptr,
+                              MS_BIND | MS_REC, nullptr))) {
+                    rollback_and_fail("fuse_bypass_data_target", errno, -1,
+                                      paths.androidDataFuseDir.c_str(), paths.androidDataDir.c_str());
+                }
+                if (TEMP_FAILURE_RETRY(
+                        mount(paths.androidObbFuseDir.c_str(), paths.androidObbDir.c_str(), nullptr,
+                              MS_BIND | MS_REC, nullptr))) {
+                    rollback_and_fail("fuse_bypass_obb_target", errno, -1,
+                                      paths.androidObbFuseDir.c_str(), paths.androidObbDir.c_str());
+                }
+            }
+        }
+#endif // REMOUNT_STORAGE
+        mark_step(sock, ChildStep::Rules);
+        for (int i = 0; i < count; ++i) {
+            write_mount_progress(sock, MountPhase::APPLYING_RULES, i);
+            const auto &rule = rules[i];
+            if (TEMP_FAILURE_RETRY(mount(rule.source.get(), rule.target.get(), nullptr,
+                                         MS_BIND | MS_REC, nullptr))) {
+                rollback_and_fail("mount_rule", errno, i, rule.source.get(), rule.target.get());
+            }
+        }
+        mark_step(sock, ChildStep::Result);
+        write_mount_status(sock, make_mount_status(0, "success", 0, -1, nullptr, nullptr,
+                                                   MountPhase::COMPLETED));
+        sys_close(sock);
+        sys__exit(0);
+        __builtin_unreachable();
+    }
+
     static MountStatus bind_mount_internal(JNIEnv *env, jint pid, jint uid,
                                            jboolean unmountDataRestriction,
                                            jboolean fuseBypass, jobjectArray jsources,
@@ -759,14 +894,41 @@ namespace Mount {
         /// @see /system/vold/Utils.cpp IsSdcardfsUsed()
         const bool useSdcardFs = !storage_platform::is_fuse_available();
         const uid_t user_id = uid / AID_USER_OFFSET;
-        const std::string storage = "/storage"_iobfs.c_str();
-        const std::string storageSource = "/mnt/runtime/write"_iobfs.c_str();
-        const std::string userSource = StringPrintf("/mnt/user/%d"_iobfs.c_str(), user_id);
+        const auto user = std::to_string(user_id);
+        const auto userRoot = "/mnt/user/" + user;
+        const auto emulated = "/emulated/" + user + "/Android/";
+        const auto media = "/data/media/" + user + "/Android/";
+        const MountPaths paths{
+                useSdcardFs, user_id, "/proc/" + std::to_string(pid) + "/ns/mnt",
+                "/storage", "/mnt/runtime/write", userRoot,
+                userRoot + emulated + "data", userRoot + emulated + "obb",
+                "/storage" + emulated + "data", "/storage" + emulated + "obb",
+                media + "data", media + "obb"};
 
-        if (jsources == nullptr || jtargets == nullptr ||
-            env->GetArrayLength(jsources) != env->GetArrayLength(jtargets)) {
+        const jsize count = jsources ? env->GetArrayLength(jsources) : -1;
+        if (count < 0 || !jtargets || count != env->GetArrayLength(jtargets)) {
             return make_mount_status(-1, "invalid_args", EINVAL, -1, nullptr, nullptr,
                                      MountPhase::PREPARE);
+        }
+        // fork 后即使是空数组的 GetArrayLength 也可能等待已不存在的 ART 线程。
+        std::unique_ptr<PreparedRule[]> rules;
+        if (count) {
+            if (static_cast<size_t>(count) > SIZE_MAX / sizeof(PreparedRule)) {
+                return make_mount_status(-1, "invalid_args", EOVERFLOW, -1, nullptr, nullptr, MountPhase::PREPARE);
+            }
+            rules.reset(new (std::nothrow) PreparedRule[count]);
+            if (!rules) return make_mount_status(-1, "prepare_rules", ENOMEM, -1, nullptr, nullptr, MountPhase::PREPARE);
+        }
+        const auto &prefix = useSdcardFs ? paths.storageSource : paths.userSource;
+        for (int i = 0; i < count; ++i) {
+            int error = prepare_path(env, jsources, i, prefix.c_str(), rules[i].source);
+            const bool sourceFailed = error != 0;
+            if (!error) error = prepare_path(env, jtargets, i, nullptr, rules[i].target);
+            if (error) {
+                const char *stage = error == ENOMEM ? "prepare_rules" :
+                                    sourceFailed ? "invalid_source" : "invalid_target";
+                return make_mount_status(-1, stage, error, i, nullptr, nullptr, MountPhase::PREPARE);
+            }
         }
         int wait_errno = 0;
         const ZygoteWaitResult wait_result = wait_zygote(pid, &wait_errno);
@@ -809,229 +971,19 @@ namespace Mount {
         if (child_pid > 0) {
             close(sv[1]);
             auto status = await_mount_result(sv[0], child_pid);
+            if (status.ok != 0) {
+                LOGE("mount pid=%d stage=%s phase=%s errno=%d index=%d dirty=%d", pid,
+                     status.stage, mount_phase_name(static_cast<MountPhase>(status.phase)),
+                     status.err, status.index, status.namespace_dirty);
+            }
             if (status.namespace_dirty) {
                 terminate_target_if_same(pid, static_cast<uid_t>(uid), target_start_time, status);
             }
             return status;
         }
         sys_close(sv[0]);
-        int sock = sv[1];
-        // In the child process we switch to the new namespace and start mounting,
-        // so that all mount operations will not affect parent process.
-        const auto namespace_path = StringPrintf("/proc/%d/ns/mnt"_iobfs.c_str(), pid);
-        if (!switch_mnt_ns(namespace_path.c_str())) {
-            fail_namespace_entry(sock, pid, errno);
-        }
-        // setns 后二次确认身份：采集与进入之间目标若死亡且 PID 被复用，
-        // 继续操作会把挂载打进无关进程的 namespace。
-        unsigned long long confirmed_start_time = 0;
-        if (!read_target_identity(pid, static_cast<uid_t>(uid), &confirmed_start_time)) {
-            const TargetIdentityFailure failure =
-                    classify_target_identity_failure(pid, errno);
-            fail_child(sock, failure.stage, failure.error, -1, nullptr, nullptr,
-                       MountPhase::NAMESPACE_ENTERED);
-        }
-        if (confirmed_start_time != target_start_time) {
-            // 成功读取到的身份锚点不同，明确作为已确认的 PID 身份替换处理。
-            fail_child(sock, "target_identity", ESTALE, -1, nullptr, nullptr,
-                       MountPhase::NAMESPACE_ENTERED);
-        }
-#ifdef REMOUNT_STORAGE
-        write_mount_progress(sock, MountPhase::NAMESPACE_ENTERED);
-        const std::string androidDataFuseDir = StringPrintf(
-                "/mnt/user/%d/emulated/%d/Android/data"_iobfs.c_str(), user_id, user_id);
-        // 必须先恢复源视图，再递归复制 /mnt/user。重复启用不叠加新的覆盖层。
-        const auto recording = useSdcardFs || fuseBypass ? RecordingSource::ABSENT
-                : recording_source(androidDataFuseDir, user_id);
-        if (recording == RecordingSource::UNKNOWN && unmountDataRestriction) {
-            fail_child(sock, "recording_source_unknown", EINVAL, -1, nullptr,
-                       androidDataFuseDir.c_str(), MountPhase::NAMESPACE_ENTERED);
-        }
-        write_mount_progress(sock, MountPhase::MUTATING_BASELINE);
-        const bool overlay = recording == RecordingSource::OVERLAY;
-        if (overlay && !unmountDataRestriction &&
-            TEMP_FAILURE_RETRY(umount2(androidDataFuseDir.c_str(), UMOUNT_NOFOLLOW | MNT_DETACH))) {
-            fail_child(sock, "restore_recording_source", errno, -1, nullptr,
-                       androidDataFuseDir.c_str(), MountPhase::MUTATING_BASELINE);
-        }
-        const auto baseline = restore_storage_baseline(
-                useSdcardFs, storage, storageSource, userSource);
-        if (baseline.ok != 0) {
-            // 首次恢复失败时再尝试一次，尽量避免目标 namespace 留在无 /storage 状态。
-            const auto recovery = restore_storage_baseline(
-                    useSdcardFs, storage, storageSource, userSource);
-            if (recovery.ok != 0) {
-                LOGE("Failed to restore storage baseline after %s: %s"_iobfs.c_str(),
-                     baseline.stage, strerror(recovery.err));
-                fail_child(sock, "baseline_recovery_failed", recovery.err, recovery.index,
-                           recovery.source, recovery.target, MountPhase::MUTATING_BASELINE,
-                           true);
-            }
-            write_mount_progress(sock, MountPhase::BASELINE_READY);
-            fail_child(sock, baseline.stage, baseline.err, baseline.index,
-                       baseline.source, baseline.target, MountPhase::MUTATING_BASELINE);
-        }
-        write_mount_progress(sock, MountPhase::BASELINE_READY);
-
-        // 变异阶段按标记撤销源路径覆盖，再重建 /storage。
-        bool dataOverlayMounted = false;
-        bool obbBypassMounted = false;
-
-        const std::string androidObbFuseDir = StringPrintf(
-                "/mnt/user/%d/emulated/%d/Android/obb"_iobfs.c_str(), user_id, user_id);
-
-        const auto rollback_and_fail = [&](const char *stage, int err, int index = -1,
-                                           const char *source = nullptr,
-                                           const char *target = nullptr) -> void {
-            write_mount_progress(sock, MountPhase::ROLLING_BACK);
-            // P0：bypass 卸载返回值不可丢弃。EBUSY 残留而后续 baseline 恰成功时，
-            // rollback.ok==0 会掩盖残留导致 dirty=false 误判干净。
-            bool bypassCleanupFailed = false;
-            if (dataOverlayMounted) {
-                if (TEMP_FAILURE_RETRY(
-                        umount2(androidDataFuseDir.c_str(), UMOUNT_NOFOLLOW | MNT_DETACH)) != 0 &&
-                    errno != EINVAL && errno != ENOENT) {
-                    bypassCleanupFailed = true;
-                    LOGE("Rollback bypass data umount failed: %s"_iobfs.c_str(), strerror(errno));
-                }
-            }
-            if (obbBypassMounted) {
-                if (TEMP_FAILURE_RETRY(
-                        umount2(androidObbFuseDir.c_str(), UMOUNT_NOFOLLOW | MNT_DETACH)) != 0 &&
-                    errno != EINVAL && errno != ENOENT) {
-                    bypassCleanupFailed = true;
-                    LOGE("Rollback bypass obb umount failed: %s"_iobfs.c_str(), strerror(errno));
-                }
-            }
-            const auto rollback = restore_storage_baseline(
-                    useSdcardFs, storage, storageSource, userSource);
-            if (rollback.ok != 0) {
-                LOGE("Rollback failed after %s at %s: %s"_iobfs.c_str(), stage,
-                     rollback.stage, strerror(rollback.err));
-            }
-            const bool namespace_dirty = rollback.ok != 0 || bypassCleanupFailed;
-            if (namespace_dirty) {
-                fail_child(sock, "namespace_rollback_failed",
-                           rollback.ok != 0 ? rollback.err : err,
-                           index, source, target, MountPhase::ROLLING_BACK, true);
-            }
-            write_mount_progress(sock, MountPhase::BASELINE_READY);
-            fail_child(sock, stage, err, index, source, target, MountPhase::APPLYING_RULES);
-        };
-
-        // some little tricks on the system with FUSE enabled
-        if (!useSdcardFs) {
-            // unmount /Android/data to intercept filesystem operations in app-specific dir.
-            if (unmountDataRestriction && recording == RecordingSource::ORIGINAL) {
-                const std::string androidDataDir = StringPrintf(
-                        "/storage/emulated/%d/Android/data"_iobfs.c_str(), user_id);
-                // 只移除 /storage 副本中的直挂。用露出的 FUSE 目录覆盖源路径，
-                // 保留该进程原有的下层挂载及其隔离属性，关闭时只需弹出覆盖层。
-                if (TEMP_FAILURE_RETRY(
-                        umount2(androidDataDir.c_str(), UMOUNT_NOFOLLOW | MNT_DETACH)) == 0) {
-                    if (TEMP_FAILURE_RETRY(mount(androidDataDir.c_str(), androidDataFuseDir.c_str(),
-                                                 nullptr, MS_BIND, nullptr))) {
-                        rollback_and_fail("recording_source_overlay", errno, -1,
-                                          androidDataDir.c_str(), androidDataFuseDir.c_str());
-                    }
-                    dataOverlayMounted = true;
-                } else {
-                    rollback_and_fail("unmount_data_restriction_storage", errno, -1,
-                                      nullptr, androidDataDir.c_str());
-                }
-            }
-            if (fuseBypass) {
-                const std::string androidDataSourceDir = StringPrintf(
-                        "/data/media/%d/Android/data"_iobfs.c_str(), user_id);
-                if (TEMP_FAILURE_RETRY(
-                        mount(androidDataSourceDir.c_str(), androidDataFuseDir.c_str(), nullptr,
-                              MS_BIND | MS_REC, nullptr))) {
-                    LOGE("Failed to mount %s to %s: %s"_iobfs.c_str(),
-                         androidDataSourceDir.c_str(), androidDataFuseDir.c_str(), strerror(errno));
-                    rollback_and_fail("fuse_bypass_data_source", errno, -1,
-                                      androidDataSourceDir.c_str(),
-                                      androidDataFuseDir.c_str());
-                }
-                dataOverlayMounted = true;
-                const std::string androidObbSourceDir = StringPrintf(
-                        "/data/media/%d/Android/obb"_iobfs.c_str(), user_id);
-                if (TEMP_FAILURE_RETRY(
-                        mount(androidObbSourceDir.c_str(), androidObbFuseDir.c_str(), nullptr,
-                              MS_BIND | MS_REC, nullptr))) {
-                    LOGE("Failed to mount %s to %s: %s"_iobfs.c_str(),
-                         androidObbSourceDir.c_str(), androidObbFuseDir.c_str(), strerror(errno));
-                    rollback_and_fail("fuse_bypass_obb_source", errno, -1,
-                                      androidObbSourceDir.c_str(), androidObbFuseDir.c_str());
-                }
-                obbBypassMounted = true;
-
-                const std::string androidDataDir = StringPrintf(
-                        "/storage/emulated/%d/Android/data"_iobfs.c_str(), user_id);
-                if (TEMP_FAILURE_RETRY(
-                        mount(androidDataFuseDir.c_str(), androidDataDir.c_str(), nullptr,
-                              MS_BIND | MS_REC, nullptr))) {
-                    LOGE("Failed to mount %s to %s: %s"_iobfs.c_str(),
-                         androidDataFuseDir.c_str(), androidDataDir.c_str(), strerror(errno));
-                    rollback_and_fail("fuse_bypass_data_target", errno, -1,
-                                      androidDataFuseDir.c_str(), androidDataDir.c_str());
-                }
-                const std::string androidObbDir = StringPrintf(
-                        "/storage/emulated/%d/Android/obb"_iobfs.c_str(), user_id);
-                if (TEMP_FAILURE_RETRY(
-                        mount(androidObbFuseDir.c_str(), androidObbDir.c_str(), nullptr,
-                              MS_BIND | MS_REC, nullptr))) {
-                    LOGE("Failed to mount %s to %s: %s"_iobfs.c_str(),
-                         androidObbFuseDir.c_str(), androidObbDir.c_str(), strerror(errno));
-                    rollback_and_fail("fuse_bypass_obb_target", errno, -1,
-                                      androidObbFuseDir.c_str(), androidObbDir.c_str());
-                }
-            }
-        }
-#endif // REMOUNT_STORAGE
-        // Mount as user wish.
-        for (int i = 0, length = env->GetArrayLength(jsources); i < length; i++) {
-            write_mount_progress(sock, MountPhase::APPLYING_RULES, i);
-            auto jsource = (jstring) env->GetObjectArrayElement(jsources, i);
-            if (jsource == nullptr) {
-                rollback_and_fail("invalid_source", EINVAL, i);
-            }
-            const char *source = env->GetStringUTFChars(jsource, nullptr);
-            if (source == nullptr) {
-                rollback_and_fail("invalid_source", EINVAL, i);
-            }
-            auto jtarget = (jstring) env->GetObjectArrayElement(jtargets, i);
-            if (jtarget == nullptr) {
-                rollback_and_fail("invalid_target", EINVAL, i, source);
-            }
-            const char *target = env->GetStringUTFChars(jtarget, nullptr);
-            if (target == nullptr) {
-                rollback_and_fail("invalid_target", EINVAL, i, source);
-            }
-            if (!is_storage_path(source)) {
-                rollback_and_fail("invalid_source", EINVAL, i, source, target);
-            }
-            if (!is_storage_path(target)) {
-                rollback_and_fail("invalid_target", EINVAL, i, source, target);
-            }
-            const std::string mnt_source = (useSdcardFs ? storageSource : userSource) +
-                                           std::string(source).substr(storage.length(),
-                                                                      strlen(source));
-            if (TEMP_FAILURE_RETRY(
-                    mount(mnt_source.c_str(), target, nullptr, MS_BIND | MS_REC, nullptr))) {
-                LOGE("Failed to mount %s to %s: %s"_iobfs.c_str(),
-                     mnt_source.c_str(), target, strerror(errno));
-                rollback_and_fail("mount_rule", errno, i, mnt_source.c_str(), target);
-            }
-            env->ReleaseStringUTFChars(jsource, source);
-            env->ReleaseStringUTFChars(jtarget, target);
-            env->DeleteLocalRef(jsource);
-            env->DeleteLocalRef(jtarget);
-        }
-        write_mount_status(sock, make_mount_status(0, "success", 0, -1, nullptr, nullptr,
-                                                   MountPhase::COMPLETED));
-        sys_close(sock);
-        sys__exit(0);
-        return make_mount_status(0, "success");
+        execute_mount_child(sv[1], pid, uid, target_start_time, unmountDataRestriction,
+                            fuseBypass, paths, rules.get(), count);
     }
 
     jboolean bind_mount(JNIEnv *env, jclass clazz, jint pid, jint uid,
@@ -1046,6 +998,7 @@ namespace Mount {
                               jboolean fuseBypass, jobjectArray jsources, jobjectArray jtargets) {
         const auto status = bind_mount_internal(env, pid, uid, unmountDataRestriction, fuseBypass,
                                                 jsources, jtargets, expectedStart);
+        if (env->ExceptionCheck()) return nullptr;
         const auto json = mount_status_to_json(status, pid, uid);
         return env->NewStringUTF(json.c_str());
     }

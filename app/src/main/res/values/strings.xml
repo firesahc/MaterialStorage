@@ -334,9 +334,8 @@
     <string name="storage_redirect_download_rationale">In “Custom folder mappings”, use your download folder as the source and the following paths as targets:</string>
     <string name="storage_redirect_all_files_access_type">all files access</string>
     <string name="storage_redirect_all_files_access_rationale">Consider clearing “Restrict access to shared storage” and adding the following paths to “Inaccessible paths”:</string>
-    <string name="storage_redirect_dir_operation_recommendation">Also move or copy files when saving rules?</string>
+    <string name="storage_redirect_dir_operation_recommendation">Also move files when saving rules?</string>
     <string name="storage_redirect_move_dir">move %1$s → %2$s</string>
-    <string name="storage_redirect_copy_dir">copy %1$s → %2$s</string>
     <string name="storage_redirect_read_only_paths_inaccessible">No paths map to the following read-only locations under the current rules.\n%s\nSave anyway?</string>
     <string name="storage_redirect_remount_instantly">The app is running. Would you like to remount to try to fix mount exceptions?</string>
     <string name="storage_redirect_forcestop_instantly">The app is running. Would you like to force stop to try to fix mount exceptions?</string>

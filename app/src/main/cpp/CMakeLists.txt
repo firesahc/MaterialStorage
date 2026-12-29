@@ -34,7 +34,7 @@ include_directories(include)
 add_library(storage SHARED
         include/android-base/stringprintf.cpp
         include/misc.cpp include/socket.cpp
-        FileUtils.cpp Mount.cpp ProcInfo.cpp
+        FileUtils.cpp Migration.cpp Mount.cpp ProcInfo.cpp
         jni_extra.cpp JNI_OnLoad.cpp
         )
 target_link_libraries(storage ${log-lib} ${android-lib} ${jnigraphics-lib} ${z-lib} cxx::cxx absl::strings)

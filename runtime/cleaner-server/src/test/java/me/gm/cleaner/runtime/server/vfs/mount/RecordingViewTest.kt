@@ -41,6 +41,16 @@ class RecordingViewTest {
             source.replace("/media/", "/other/"), target.replace("/media/", "/other/")))
     }
 
+    @Test fun confirmedRootRedirectStillChecksUnderlyingRecordingSource() {
+        val root = "7 2 0:341 /0/app /storage/emulated/0 rw - fuse /dev/fuse rw"
+        val lines = base + source + target + root
+        assertEquals(RecordingView.UNKNOWN, RecordingView.classify(lines.asSequence(), 0))
+        assertEquals(RecordingView.DIRECT, RecordingView.classify(lines.asSequence(), 0, true))
+        assertEquals(RecordingView.FUSE, RecordingView.classify((lines + overlay).asSequence(), 0, true))
+        assertEquals(RecordingView.UNKNOWN, RecordingView.classify(
+            (lines + overlay.replace("0:341", "0:99")).asSequence(), 0, true))
+    }
+
     @Test fun secondaryUser() {
         val lines = (base + source + target).map { it.replace("/0/", "/999/") }
         assertEquals(RecordingView.DIRECT, RecordingView.classify(lines.asSequence(), 999))

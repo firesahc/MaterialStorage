@@ -17,7 +17,7 @@ internal enum class RecordingView {
             UNKNOWN
         }
 
-        fun classify(lines: Sequence<String>, user: Int): RecordingView {
+        fun classify(lines: Sequence<String>, user: Int, dataRedirected: Boolean = false): RecordingView {
             val suffix = "/$user/Android/data"
             val targets = listOf("/mnt/user/$user/emulated$suffix", "/storage/emulated$suffix")
             val nodes = mutableMapOf<String, Node>()
@@ -50,7 +50,8 @@ internal enum class RecordingView {
                 }
                 Triple(kind, current.device, resolved)
             }
-            if (views[0] != views[1]) return UNKNOWN
+            // 已由重定向复核证明上层路径被规则覆盖时，只能从原始源侧判断记录覆盖。
+            if (!dataRedirected && views[0] != views[1]) return UNKNOWN
             if (views[0].first != FUSE) return views[0].first
             // 系统本来就没有直挂时，不应为“恢复直挂”反复重建整个命名空间。
             val source = nodes.values.filter { it.target == targets.first() }

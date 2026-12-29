@@ -4,6 +4,7 @@
     <string name="editor_save_only">Save rules only</string>
     <string name="editor_back">Back to editing</string>
     <string name="editor_skip_remount">Exit without remounting</string>
+    <string name="editor_permission_summary">Permission changes take effect immediately. Saving rules or remounting does not change permissions. Missing permissions may limit file access.</string>
     <string name="editor_permission_unavailable">Permission status unavailable. Tap to retry.</string>
     <string name="editor_permission_unknown">Could not confirm the permission change. Check the app permissions.</string>
     <string name="editor_clear_mount">Clear mount rules in draft</string>
@@ -15,7 +16,14 @@
     <string name="editor_read_only_result">Read-only rules</string>
     <string name="editor_save_unknown">Could not confirm the save. Reload the rules to check.</string>
     <string name="editor_sync_unknown">Could not confirm whether the storage service received the saved changes.</string>
-    <string name="editor_files_failed">Rules saved. Some file operations failed. Check the source and destination folders.</string>
     <string name="editor_files_unknown">Rules saved. Could not confirm file operations. Check both folders before retrying.</string>
     <string name="editor_remount_unknown">Could not confirm the remount request. Check mount status.</string>
+    <string name="migration_saved">Rules saved.</string>
+    <string name="migration_completed">Completed: %1$d</string>
+    <string name="migration_conflict">Skipped due to conflicts: %1$d</string>
+    <string name="migration_failed">Failed: %1$d</string>
+    <string name="migration_retained">Copied instead of moved, originals kept: %1$d</string>
+    <string name="migration_partial">Incomplete copies, originals kept: %1$d</string>
+    <string name="migration_unknown">Unconfirmed result. Check both paths before retrying.</string>
+    <string name="migration_scan_unknown">Media refresh unconfirmed.</string>
 </resources>

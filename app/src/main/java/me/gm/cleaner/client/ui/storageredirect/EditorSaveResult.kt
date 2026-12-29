@@ -4,21 +4,6 @@ import me.gm.cleaner.R
 import me.gm.cleaner.core.config.PolicyStoreFailureKind
 import me.gm.cleaner.core.config.PolicyStoreResult
 
-internal enum class FileActionResult { COMPLETED, FAILED, UNKNOWN }
-
-/** 每项至多执行一次。返回值明确为失败时仍处理其他勾选项，通信结果未知时停止。 */
-internal fun executeFileActions(chosen: List<Int>, execute: (Int) -> Boolean?): FileActionResult {
-    var result = FileActionResult.COMPLETED
-    for (index in chosen) {
-        when (execute(index)) {
-            true -> Unit
-            false -> result = FileActionResult.FAILED
-            null -> return FileActionResult.UNKNOWN
-        }
-    }
-    return result
-}
-
 /** 按提交顺序报告结果，不能把第二步失败解释成所有规则都未保存。 */
 internal fun ruleSaveMessages(mount: PolicyStoreResult, readOnly: PolicyStoreResult?): List<Int> {
     val failed = when {

@@ -2,13 +2,10 @@ package me.gm.cleaner.core.config
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.SharedPreferences
 import android.util.Log
 import androidx.security.crypto.EncryptedFile
-import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import java.io.ByteArrayOutputStream
-import java.io.CharConversionException
 import java.io.File
 import java.security.Provider
 import java.security.Security
@@ -64,21 +61,4 @@ object SecurityHelper {
         }
         byteArrayOutputStream
     }
-
-    fun encryptedSharedPreferences(fileName: String, retryCount: Int = 0): SharedPreferences =
-        if (isInitSuccess()) {
-            try {
-                EncryptedSharedPreferences(context, fileName, masterKey)
-            } catch (e: CharConversionException) {
-                if (retryCount < 1 && context.deleteSharedPreferences(fileName)) {
-                    encryptedSharedPreferences(fileName, retryCount + 1)
-                } else {
-                    throw e
-                }
-            } catch (e: Exception) {
-                context.getSharedPreferences(fileName, Context.MODE_PRIVATE)
-            }
-        } else {
-            context.getSharedPreferences(fileName, Context.MODE_PRIVATE)
-        }
 }

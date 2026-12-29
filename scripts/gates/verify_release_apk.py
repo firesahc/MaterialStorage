@@ -106,7 +106,7 @@ def verify(path):
             'handleLoadPackage(Lde/robv/android/xposed/callbacks/XC_LoadPackage$LoadPackageParam;)V': PUBLIC}
     inline = {'a([Ljava/lang/String;ZZ)V': NATIVE, 'init()Ljava/lang/String;': NATIVE}
     storage = {sig: NATIVE for sig in (
-        'b(Ljava/lang/String;)I', 'a([Ljava/lang/String;I)Z', 'a(Ljava/lang/String;IZ)V',
+        'c([B[B[BZ)I', 'b(Ljava/lang/String;)I', 'a([Ljava/lang/String;I)Z', 'a(Ljava/lang/String;IZ)V',
         'b(IZ)[J', 'b(I)I', 'a(I[Ljava/lang/String;)[I',
         'a(IIZZ[Ljava/lang/String;[Ljava/lang/String;)Z',
         'c(IIJZZ[Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/String;')}

@@ -3,7 +3,6 @@ package me.gm.cleaner.client
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
-import android.media.MediaScannerConnection
 import android.os.Bundle
 import android.os.Process
 import android.util.Log
@@ -14,8 +13,7 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.common.collect.ListMultimap
-import com.google.common.collect.Multimaps
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -42,7 +40,7 @@ import kotlin.io.path.pathString
 
 abstract class BasePromptActivity : AppCompatActivity() {
     private lateinit var packageInfo: PackageInfo
-    private lateinit var recommendMountRuleToken: Pair<String, String>
+    private var submitting = false
     private lateinit var dialog: AlertDialog
 
     override fun attachBaseContext(newBase: Context) {
@@ -89,11 +87,6 @@ abstract class BasePromptActivity : AppCompatActivity() {
             else -> throw IllegalArgumentException()
         }
 
-        val mountedPath = intent.getStringExtra(Intent.EXTRA_TEXT)!!
-        recommendMountRuleToken = recommendMountRule.copy()
-        recommendMountRuleToFilesToMigrate.put(
-            recommendMountRuleToken, FilesToMigrate(path, mountedPath)
-        )
         return recommendMountRule
     }
 
@@ -144,11 +137,15 @@ abstract class BasePromptActivity : AppCompatActivity() {
             .setMessage(prompt + "\n" + getString(R.string.add_mount_rule_to_fix_prompt))
             .setView(binding.root)
             .setPositiveButton(R.string.yes) { _, _ ->
-                val migrate = binding.migrate.isChecked
+                if (submitting) return@setPositiveButton
+                submitting = true
+                val migrate = intent.action == NotificationService.ACTION_REDIRECTED_TO_INTERNAL &&
+                    binding.migrate.isVisible && binding.migrate.isChecked
                 if (binding.suppressPrompt.isChecked) suppressPrompts(packageName)
                 val target = packageInfo
-                val filesToMigrate = recommendMountRuleToFilesToMigrate.removeAll(recommendMountRuleToken)
                 lifecycleScope.launch {
+                    var report: FileMigration.Report? = null
+                    var syncFailed = false
                     val error = withContext(Dispatchers.IO) {
                         val names = queryAssociations(target)
                             ?: return@withContext R.string.storage_redirect_associations_unavailable
@@ -183,31 +180,51 @@ abstract class BasePromptActivity : AppCompatActivity() {
                             Log.e("MC/Policy", "put redirect failed: ${writeResult.error}")
                             return@withContext R.string.storage_redirect_policy_write_failed
                         }
-                        if (intent.action == NotificationService.ACTION_REDIRECTED_TO_INTERNAL && migrate) {
-                            filesToMigrate.forEach { (path, mountedPath) ->
-                                val newPath = RedirectReachabilityAnalyzer.mountedPath(rules, path)
-                                CleanerClient.service?.move(mountedPath, newPath)
-                                // Also try move for origin path to support media store insert.
-                                CleanerClient.service?.move(path, newPath)
-                                MediaScannerConnection.scanFile(
-                                    applicationContext, arrayOf(mountedPath, path, newPath),
-                                    null, null
-                                )
+                        try {
+                            if (migrate) {
+                                val path = requireNotNull(intent.getStringExtra(Intent.EXTRA_STREAM))
+                                val mounted = requireNotNull(intent.getStringExtra(Intent.EXTRA_TEXT))
+                                val targetPath = RedirectReachabilityAnalyzer.mountedPath(rules, path)
+                                val entry = FileMigration.Entry(mounted, targetPath, path)
+                                report = FileMigration.run(applicationContext, listOf(entry))
                             }
-                        }
-
-                        if (writeResult.changed) {
-                            CleanerClient.service?.notifySrChanged()
-                            CleanerClient.service?.remount(names.processPackages.toTypedArray())
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("MC/Policy", "Migration outcome unknown", e)
+                            return@withContext R.string.editor_files_unknown
+                        } finally {
+                            if (writeResult.changed) {
+                                syncFailed = try {
+                                    CleanerClient.service?.run {
+                                        notifySrChanged()
+                                        remount(names.processPackages.toTypedArray())
+                                    } == null
+                                } catch (_: Exception) {
+                                    true
+                                }
+                            }
                         }
                         null
                     }
-                    if (error != null) Toast.makeText(this@BasePromptActivity, error, Toast.LENGTH_LONG).show()
-                    finish()
+                    val message = listOfNotNull(
+                        report?.message(this@BasePromptActivity),
+                        if (syncFailed) getString(R.string.editor_sync_unknown) else null,
+                        error?.let { getString(it) },
+                    ).joinToString("\n")
+                    if (report != null && !isFinishing) {
+                        dialog = MaterialAlertDialogBuilder(this@BasePromptActivity)
+                            .setMessage(message)
+                            .setPositiveButton(android.R.string.ok, null)
+                            .setOnDismissListener { finish() }
+                            .show()
+                    } else {
+                        if (message.isNotEmpty()) Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
+                        finish()
+                    }
                 }
             }
             .setNegativeButton(R.string.no) { _, _ ->
-                recommendMountRuleToFilesToMigrate.removeAll(recommendMountRuleToken)
                 if (binding.suppressPrompt.isChecked) suppressPrompts(packageName)
                 finish()
             }
@@ -223,10 +240,9 @@ abstract class BasePromptActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (!::packageInfo.isInitialized || !::recommendMountRuleToken.isInitialized) return
-        if (packageInfo.packageName in BehaviorSettings.state.value.suppressedPromptPackages ||
-            !recommendMountRuleToFilesToMigrate.containsKey(recommendMountRuleToken)
-        ) {
+        if (submitting) return
+        if (!::packageInfo.isInitialized) return
+        if (packageInfo.packageName in BehaviorSettings.state.value.suppressedPromptPackages) {
             finish()
         }
     }
@@ -237,15 +253,5 @@ abstract class BasePromptActivity : AppCompatActivity() {
         if (::dialog.isInitialized) {
             dialog.dismiss()
         }
-    }
-
-    companion object {
-        data class FilesToMigrate(
-            val originalPath: String,
-            val mountedPath: String
-        )
-
-        val recommendMountRuleToFilesToMigrate: ListMultimap<Pair<String, String>, FilesToMigrate> =
-            Multimaps.newListMultimap(mutableMapOf()) { mutableListOf() }
     }
 }

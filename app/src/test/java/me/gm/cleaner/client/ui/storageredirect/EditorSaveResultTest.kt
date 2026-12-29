@@ -38,24 +38,4 @@ class EditorSaveResultTest {
             ruleSaveMessages(changed, failed),
         )
     }
-
-    @Test fun absentServiceStopsRemainingFileActionsWithoutReplayingCompletedMoves() {
-        val sent = mutableListOf<Int>()
-        val result = executeFileActions(listOf(0, 2, 4)) {
-            sent += it
-            if (it == 2) null else true
-        }
-        assertEquals(FileActionResult.UNKNOWN, result)
-        assertEquals(listOf(0, 2), sent)
-    }
-
-    @Test fun explicitFailureSurvivesLaterSuccess() {
-        val sent = mutableListOf<Int>()
-        val result = executeFileActions(listOf(1, 3)) {
-            sent += it
-            it != 1
-        }
-        assertEquals(FileActionResult.FAILED, result)
-        assertEquals(listOf(1, 3), sent)
-    }
 }
