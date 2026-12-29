@@ -4,13 +4,10 @@ import android.content.SharedPreferences;
 import android.util.Log;
 
 import java.lang.reflect.InvocationTargetException;
-import java.util.LinkedHashSet;
-import java.util.Set;
 
 import me.gm.cleaner.core.config.ServicePreferences;
 import me.gm.cleaner.model.FileSystemRecordContract;
 import me.gm.cleaner.runtime.server.hookbridge.MediaProviderHookGateway;
-import me.gm.cleaner.runtime.server.VfsRuntimePolicy;
 
 /**
  * Handles storage redirect configuration change commands.
@@ -35,7 +32,7 @@ public class StoragePolicyChangeCoordinator {
             return FileSystemRecordContract.SYNC_PENDING;
         }
         // Native 记录开关随挂载点一起提交，仅发布 redirect_policy 会让旧挂载点代次跳过 JNI。
-        final boolean mounted = reconcileRecording(java.util.Collections.emptySet());
+        final boolean mounted = reconcileRecording();
         if (!SnapshotPublisher.INSTANCE.publishStorageRedirectPolicySet(snapshot)) {
             return FileSystemRecordContract.SYNC_PENDING;
         }
@@ -52,7 +49,6 @@ public class StoragePolicyChangeCoordinator {
     }
 
     public synchronized void onPreferencesChanged() {
-        final var previousPackages = currentStorageRedirectPackages();
         reloadSharedPreferencesFromDisk();
         // 新配置已可见：立即按 autoLogging 最新值对账日志采集进程，
         // 与后续存储重定向处理无依赖关系。
@@ -70,13 +66,12 @@ public class StoragePolicyChangeCoordinator {
             Log.e(TAG, "onPreferencesChanged: configured policy CORRUPT, keep last-known-good", e);
             return;
         }
-        remountAffectedStorageRedirectPackages(previousPackages);
+        reconcileRecording();
         SnapshotPublisher.INSTANCE.publishStorageRedirectPolicySet(snapshot);
         MediaProviderHookGateway.refreshPolicyFromDataBus();
     }
 
     public synchronized void onStorageRedirectChanged() {
-        final var previousPackages = currentStorageRedirectPackages();
         // 同 M1：refreshPolicy 前置 → VFS 先切 → 发布同一份策略快照 → Hook 异步跟进。
         final me.gm.cleaner.core.storage.redirect.domain.RedirectPolicySnapshot snapshot;
         try {
@@ -85,7 +80,7 @@ public class StoragePolicyChangeCoordinator {
             Log.e(TAG, "onStorageRedirectChanged: configured policy CORRUPT, keep last-known-good", e);
             return;
         }
-        remountAffectedStorageRedirectPackages(previousPackages);
+        reconcileRecording();
         SnapshotPublisher.INSTANCE.publishStorageRedirectPolicySet(snapshot);
         MediaProviderHookGateway.refreshPolicyFromDataBus();
     }
@@ -102,27 +97,12 @@ public class StoragePolicyChangeCoordinator {
         MediaProviderHookGateway.refreshPolicyFromDataBus();
     }
 
-    private LinkedHashSet<String> currentStorageRedirectPackages() {
-        return new LinkedHashSet<>(
-                VfsRuntimePolicy.INSTANCE.getStorageRedirectPackages()
-        );
-    }
-
-    private void remountAffectedStorageRedirectPackages(Set<String> previousPackages) {
-        final var affectedPackages = new LinkedHashSet<String>();
-        if (previousPackages != null) {
-            affectedPackages.addAll(previousPackages);
-        }
-        affectedPackages.addAll(VfsRuntimePolicy.INSTANCE.getStorageRedirectPackages());
-        reconcileRecording(affectedPackages);
-    }
-
-    private boolean reconcileRecording(Set<String> redirects) {
+    // 初次协调和重试共用已安装的任务。失败后不另起绕过身份和代次校验的整包重挂。
+    private boolean reconcileRecording() {
         try {
-            return mServer.vfsLayerController.reconcileRecording(redirects);
+            return mServer.vfsLayerController.reconcileRecording();
         } catch (Exception failure) {
             Log.w(TAG, "Record mount reconciliation pending", failure);
-            if (!redirects.isEmpty()) mServer.vfsLayerController.remount(redirects.toArray(new String[0]));
             return false;
         }
     }

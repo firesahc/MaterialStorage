@@ -1,10 +1,14 @@
 package me.gm.cleaner.runtime.server
 
+import me.gm.cleaner.core.storage.redirect.domain.RedirectPolicySnapshot
 import me.gm.cleaner.core.storage.redirect.domain.RuntimeBehaviorPolicy
 import org.junit.Assert.*
 import org.junit.Test
 
 class RecordingMountChangesTest {
+    private fun RecordingMountChanges.install(behavior: RuntimeBehaviorPolicy) =
+        install(RedirectPolicySnapshot(behavior = behavior))
+
     private val off = RuntimeBehaviorPolicy()
     private val on = off.copy(recordExternalAppSpecificStorage = true)
     private val changes = RecordingMountChanges().apply { install(off) }
