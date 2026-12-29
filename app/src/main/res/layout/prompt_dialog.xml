@@ -13,7 +13,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginHorizontal="@dimen/screen_edge"
-        android:checked="true"
+        android:checked="false"
         android:text="@string/migrate_file"
         android:textAlignment="viewStart"
         android:textAppearance="?textAppearanceBody2" />

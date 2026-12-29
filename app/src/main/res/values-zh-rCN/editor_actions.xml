@@ -16,7 +16,14 @@
     <string name="editor_read_only_result">只读规则</string>
     <string name="editor_save_unknown">无法确认保存结果，请重新加载规则后检查。</string>
     <string name="editor_sync_unknown">已保存的更改可能尚未同步到存储服务。</string>
-    <string name="editor_files_failed">规则已保存，部分文件操作失败。请检查原目录和目标目录。</string>
     <string name="editor_files_unknown">规则已保存，无法确认文件操作结果。再次操作前，请检查原目录和目标目录。</string>
     <string name="editor_remount_unknown">无法确认重新挂载请求，请检查挂载状态。</string>
+    <string name="migration_saved">规则已保存。</string>
+    <string name="migration_completed">已完成 %1$d 项。</string>
+    <string name="migration_conflict">路径冲突，已跳过 %1$d 项。</string>
+    <string name="migration_failed">操作失败 %1$d 项。</string>
+    <string name="migration_retained">已复制 %1$d 项，已保留原文件。</string>
+    <string name="migration_partial">复制未完成 %1$d 项，已保留原文件。</string>
+    <string name="migration_unknown">结果未知，请检查两处路径后再试。</string>
+    <string name="migration_scan_unknown">媒体索引刷新未确认。</string>
 </resources>

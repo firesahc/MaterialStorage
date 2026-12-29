@@ -28,6 +28,7 @@ import me.gm.cleaner.app.BaseFragment
 import me.gm.cleaner.app.ConfirmationDialog
 import me.gm.cleaner.app.InfoDialog
 import me.gm.cleaner.client.CleanerClient
+import me.gm.cleaner.client.FileMigration
 import me.gm.cleaner.client.PackageAssociations
 import me.gm.cleaner.client.queryAssociations
 import me.gm.cleaner.client.ui.storageredirect.ConnectionState.Companion.LEVEL_ERROR
@@ -368,17 +369,14 @@ class StorageRedirectFragment : BaseFragment() {
                 } else {
                     val entries = ArrayList<Pair<String, String>>(dirOps.size)
                     val moveItems = ArrayList<Boolean>(dirOps.size)
-                    val checkedItems = ArrayList<Boolean>(dirOps.size)
                     dirOps.forEach { op ->
                         entries += op.from to op.to
                         moveItems += op is MountWizard.DirOp.Move
-                        checkedItems += op.checkByDefault
                     }
                     RecommendDirOpsDialog
                         .newInstance(
                             entries,
-                            moveItems.toBooleanArray(),
-                            checkedItems.toBooleanArray()
+                            moveItems.toBooleanArray()
                         )
                         .show(childFragmentManager, null)
                 }
@@ -519,34 +517,40 @@ class StorageRedirectFragment : BaseFragment() {
 
     internal fun save(
         @ExitMode mode: Int,
-        directoryOps: () -> FileActionResult = { FileActionResult.COMPLETED },
+        directoryOps: List<FileMigration.Entry> = emptyList(),
     ) {
         withConfirmedPackages { names ->
             val remount = mode == SAVE_AND_REMOUNT_AND_EXIT
             saving = viewLifecycleOwner.lifecycleScope.launch {
+                val app = requireContext().applicationContext
                 val warnings = mutableListOf<Int>()
+                var report: FileMigration.Report? = null
                 val failure = withContext(Dispatchers.IO) {
                     val mount = saveStep { viewModel.writeMountRules(names.processPackages) }
                     if (!mount.success) return@withContext ruleSaveMessages(mount, null)
-                    if (mount.changed && !requestService { CleanerClient.service?.notifySrChanged() }) {
-                        warnings += R.string.editor_sync_unknown
-                    }
-                    val readOnly = saveStep { viewModel.writeReadOnlyPaths(names.uidPackages) }
-                    if (!readOnly.success) return@withContext ruleSaveMessages(mount, readOnly)
-                    if (readOnly.changed && !requestService { CleanerClient.service?.notifyReadOnlyChanged() }) {
-                        warnings += R.string.editor_sync_unknown
-                    }
-                    when (try {
-                        directoryOps()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.w("MC/Policy", "Directory operation unconfirmed", e)
-                        FileActionResult.UNKNOWN
-                    }) {
-                        FileActionResult.COMPLETED -> Unit
-                        FileActionResult.FAILED -> warnings += R.string.editor_files_failed
-                        FileActionResult.UNKNOWN -> warnings += R.string.editor_files_unknown
+                    var readOnlyChanged = false
+                    try {
+                        val readOnly = saveStep { viewModel.writeReadOnlyPaths(names.uidPackages) }
+                        if (!readOnly.success) return@withContext ruleSaveMessages(mount, readOnly)
+                        readOnlyChanged = readOnly.changed
+                        if (directoryOps.isNotEmpty()) {
+                            try {
+                                report = FileMigration.run(app, directoryOps)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w("MC/Policy", "Directory operation unconfirmed", e)
+                                warnings += R.string.editor_files_unknown
+                            }
+                        }
+                    } finally {
+                        // 刷新挂载可能先创建迁移目标。迁移结束后再通知，失败或取消也要同步已保存的规则。
+                        if (mount.changed && !requestService { CleanerClient.service?.notifySrChanged() }) {
+                            warnings += R.string.editor_sync_unknown
+                        }
+                        if (readOnlyChanged && !requestService { CleanerClient.service?.notifyReadOnlyChanged() }) {
+                            warnings += R.string.editor_sync_unknown
+                        }
                     }
                     emptyList<Int>()
                 }
@@ -562,14 +566,15 @@ class StorageRedirectFragment : BaseFragment() {
                     }
                     if (!requested) warnings += R.string.editor_remount_unknown
                 }
-                if (warnings.isNotEmpty()) showSaveFeedback(warnings.distinct())
+                val summary = report?.message(app)
+                if (summary != null || warnings.isNotEmpty()) showSaveFeedback(warnings.distinct(), summary)
                 findNavController().navigateUp()
             }
         }
     }
 
-    private fun showSaveFeedback(messages: List<Int>) {
-        val message = messages.joinToString("\n") { getString(it) }
+    private fun showSaveFeedback(messages: List<Int>, summary: String? = null) {
+        val message = (listOfNotNull(summary) + messages.map { getString(it) }).joinToString("\n")
         val manager = requireActivity().supportFragmentManager
         if (!manager.isStateSaved) {
             InfoDialog.newInstance(message).show(manager, null)

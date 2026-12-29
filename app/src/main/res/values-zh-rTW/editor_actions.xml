@@ -16,7 +16,14 @@
     <string name="editor_read_only_result">唯讀規則</string>
     <string name="editor_save_unknown">無法確認儲存結果，請重新載入規則後檢查。</string>
     <string name="editor_sync_unknown">已儲存的變更可能尚未同步至儲存服務。</string>
-    <string name="editor_files_failed">規則已儲存，部分檔案操作失敗。請檢查原始和目標資料夾。</string>
     <string name="editor_files_unknown">規則已儲存，無法確認檔案操作結果。再次操作前，請檢查原始和目標資料夾。</string>
     <string name="editor_remount_unknown">無法確認重新掛載要求，請檢查掛載狀態。</string>
+    <string name="migration_saved">規則已儲存。</string>
+    <string name="migration_completed">已完成 %1$d 項。</string>
+    <string name="migration_conflict">路徑衝突，已略過 %1$d 項。</string>
+    <string name="migration_failed">操作失敗 %1$d 項。</string>
+    <string name="migration_retained">已複製 %1$d 項，已保留原始檔案。</string>
+    <string name="migration_partial">複製未完成 %1$d 項，已保留原始檔案。</string>
+    <string name="migration_unknown">結果未知，請檢查兩處路徑後再試。</string>
+    <string name="migration_scan_unknown">媒體索引更新未確認。</string>
 </resources>
