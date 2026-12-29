@@ -307,9 +307,8 @@
     <string name="storage_redirect_download_rationale">在「自訂資料夾對應」中，將下載目錄填入來源，將下列路徑填入目標：</string>
     <string name="storage_redirect_all_files_access_type">所有文件訪問</string>
     <string name="storage_redirect_all_files_access_rationale">建議取消勾選「限制應用程式存取共用儲存空間」，再將下列路徑加入「無法存取的路徑」：</string>
-    <string name="storage_redirect_dir_operation_recommendation">儲存規則時是否同時處理檔案？</string>
+    <string name="storage_redirect_dir_operation_recommendation">儲存規則時是否同時移動檔案？</string>
     <string name="storage_redirect_move_dir">移動 %1$s → %2$s</string>
-    <string name="storage_redirect_copy_dir">複製 %1$s → %2$s</string>
     <string name="storage_redirect_read_only_paths_inaccessible">依目前掛載規則，找不到對應至下列唯讀路徑的存取路徑。\n%s\n仍要儲存嗎？</string>
     <string name="storage_redirect_remount_instantly">應用運行中，是否重新掛載以嘗試解決掛載異常？</string>
     <string name="storage_redirect_forcestop_instantly">應用運行中，是否強行停止以嘗試解決掛載異常？</string>

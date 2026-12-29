@@ -23,19 +23,25 @@ class RecommendDirOpsDialog : AppCompatDialogFragment() {
     }
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
-        val dirOps = requireArguments().getSerializableCompat<ArrayList<Pair<String, String>>>(KEY_ENTRIES)
-            ?: return MaterialAlertDialogBuilder(requireContext()).setCancelable(true).create().apply { dismiss() }
-        val moveItems = requireArguments().getBooleanArray(KEY_MOVE_ITEMS)!!
+        val args = requireArguments()
+        val legacy = !args.containsKey(KEY_MOVES)
+        val key = if (legacy) KEY_ENTRIES else KEY_MOVES
+        val dirOps = if (args.containsKey(key)) {
+            args.getSerializableCompat<ArrayList<Pair<String, String>>>(key)
+        } else null
+        // 旧版将操作类型与路径分开存储。遇到复制或损坏的类型列表时只能返回重新确认。
+        if (dirOps.isNullOrEmpty() ||
+            (legacy && !canRestoreMoves(dirOps.size, args.getBooleanArray(KEY_MOVE_ITEMS)))
+        ) {
+            return MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.storage_redirect_dir_operation_recommendation)
+                .setNeutralButton(R.string.editor_back, null)
+                .create()
+        }
         val entries = dirOps
-            .mapIndexed { index, (from, to) ->
-                if (moveItems[index]) {
-                    getString(R.string.storage_redirect_move_dir, from, to)
-                } else {
-                    getString(R.string.storage_redirect_copy_dir, from, to)
-                }
-            }
+            .map { (from, to) -> getString(R.string.storage_redirect_move_dir, from, to) }
             .toTypedArray()
-        val choices = DirectorySelection(dirOps, moveItems, savedInstanceState?.getBooleanArray(KEY_SELECTED))
+        val choices = DirectorySelection(dirOps, savedInstanceState?.getBooleanArray(KEY_SELECTED))
         selection = choices
 
         return MaterialAlertDialogBuilder(requireContext())
@@ -64,26 +70,24 @@ class RecommendDirOpsDialog : AppCompatDialogFragment() {
     }
 
     companion object {
+        private const val KEY_MOVES: String = "me.gm.cleaner.key.moves"
         private const val KEY_ENTRIES: String = "me.gm.cleaner.key.entries"
         private const val KEY_MOVE_ITEMS: String = "me.gm.cleaner.key.moveItems"
         private const val KEY_SELECTED: String = "me.gm.cleaner.key.selectedDirOps"
 
-        fun newInstance(
-            entries: ArrayList<Pair<String, String>>,
-            moveItems: BooleanArray
-        ): RecommendDirOpsDialog = RecommendDirOpsDialog().apply {
-            arguments = bundleOf(
-                KEY_ENTRIES to entries,
-                KEY_MOVE_ITEMS to moveItems
-            )
-        }
+        fun newInstance(moves: List<MountWizard.DirOp>): RecommendDirOpsDialog =
+            RecommendDirOpsDialog().apply {
+                arguments = bundleOf(KEY_MOVES to moves.mapTo(ArrayList()) { it.from to it.to })
+            }
     }
 }
+
+internal fun canRestoreMoves(size: Int, legacy: BooleanArray?): Boolean =
+    legacy != null && legacy.size == size && legacy.all { it }
 
 /** 只接受本次对话中用户勾选的项，旧版本参数里的推荐默认值不能作为同意。 */
 internal class DirectorySelection(
     private val paths: List<Pair<String, String>>,
-    private val moves: BooleanArray,
     restored: BooleanArray? = null,
 ) {
     val checked = restored?.takeIf { it.size == paths.size }?.copyOf() ?: BooleanArray(paths.size)
@@ -94,7 +98,7 @@ internal class DirectorySelection(
         submitted = true
         if (!run) return emptyList()
         return paths.mapIndexedNotNull { index, (from, to) ->
-            if (checked[index]) FileMigration.Entry(from, to, copy = !moves[index]) else null
+            if (checked[index]) FileMigration.Entry(from, to) else null
         }
     }
 }

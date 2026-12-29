@@ -367,17 +367,7 @@ class StorageRedirectFragment : BaseFragment() {
                 if (dirOps.isEmpty()) {
                     onNavigateUp(SAVE_AND_REMOUNT_AND_EXIT)
                 } else {
-                    val entries = ArrayList<Pair<String, String>>(dirOps.size)
-                    val moveItems = ArrayList<Boolean>(dirOps.size)
-                    dirOps.forEach { op ->
-                        entries += op.from to op.to
-                        moveItems += op is MountWizard.DirOp.Move
-                    }
-                    RecommendDirOpsDialog
-                        .newInstance(
-                            entries,
-                            moveItems.toBooleanArray()
-                        )
+                    RecommendDirOpsDialog.newInstance(dirOps)
                         .show(childFragmentManager, null)
                 }
             }

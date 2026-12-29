@@ -988,7 +988,7 @@ class MountWizard(private val packageInfo: PackageInfo) {
                     if (originList[index].first == pair.first) {
                         dirsNeedMigrate += pair.second
                     } else {
-                        dirOps += DirOp.Move(originList[index].first, pair.first)
+                        dirOps += DirOp(originList[index].first, pair.first)
                     }
                 }
             }
@@ -997,7 +997,7 @@ class MountWizard(private val packageInfo: PackageInfo) {
             .map { dir ->
                 val oldMountedDir = RedirectReachabilityAnalyzer.mountedPath(oldList, dir)
                 val newMountedDir = RedirectReachabilityAnalyzer.mountedPath(newList, dir)
-                DirOp.Move(oldMountedDir, newMountedDir)
+                DirOp(oldMountedDir, newMountedDir)
             }
             .plus(dirOps)
             .filterNot {
@@ -1015,27 +1015,7 @@ class MountWizard(private val packageInfo: PackageInfo) {
             .toList()
     }
 
-    sealed class DirOp(val from: String, val to: String) {
-        class Move(from: String, to: String) : DirOp(from, to)
-
-        class Copy(from: String, to: String) : DirOp(from, to)
-
-        override fun hashCode(): Int {
-            var result = from.hashCode()
-            result = 31 * result + to.hashCode()
-            return result
-        }
-
-        override fun equals(other: Any?): Boolean {
-            if (this === other) return true
-            if (other !is DirOp) return false
-
-            if (from != other.from) return false
-            if (to != other.to) return false
-
-            return true
-        }
-    }
+    data class DirOp(val from: String, val to: String)
 }
 
 class RedirectAdapter(
