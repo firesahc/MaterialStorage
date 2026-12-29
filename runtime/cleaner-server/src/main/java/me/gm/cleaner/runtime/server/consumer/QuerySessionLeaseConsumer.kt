@@ -1,5 +1,6 @@
 package me.gm.cleaner.runtime.server.consumer
 
+import android.os.Build
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
@@ -49,9 +50,32 @@ internal data class QueryLease(
     }
 }
 
-internal fun mayReleaseLeaseDirectory(path: String, active: Set<String>, mounts: Set<String>?): Boolean =
-    mounts != null && mounts.none { it.equals(path, ignoreCase = true) } &&
-            active.none { it.equals(path, ignoreCase = true) }
+internal data class LeaseDirectoryId(
+    val dev: Long,
+    val inode: Long,
+    val changed: Long,
+    val changedNanos: Long?,
+)
+
+internal fun mayReleaseLeaseDirectory(
+    path: String,
+    active: Set<String>,
+    mounts: Set<String>?,
+    pending: Boolean,
+    owned: LeaseDirectoryId?,
+    identity: (String) -> LeaseDirectoryId?,
+): Boolean {
+    // 待确认的跨代任务可能尚未登记到挂载目录表。仅跳过物理回收，照常退役租约。
+    if (owned == null || pending || mounts == null) return false
+    // rm_dir 使用 JNI Modified UTF-8，代理对可能无法指向 lstat 核验过的路径。
+    if (path.any { it.isSurrogate() }) return false
+    // 活跃子租约可能尚未建目录（例如 UID 归属暂时不可核实），此时父目录仍为空。
+    val prefix = "$path/"
+    fun Set<String>.dependsOnDirectory() = any {
+        it.equals(path, ignoreCase = true) || it.startsWith(prefix, ignoreCase = true)
+    }
+    return !active.dependsOnDirectory() && !mounts.dependsOnDirectory() && owned == identity(path)
+}
 
 /** 仅回收本进程确定新建且身份未变的空叶目录。重启、挂载状态未知时不猜测所有权。 */
 object QuerySessionLeaseConsumer {
@@ -59,8 +83,7 @@ object QuerySessionLeaseConsumer {
     private const val CATEGORY = DataBusProtocol.LEASE_QUERY_SESSIONS
     private val leaseLock = Any()
     private var writes = 0L
-    private data class DirectoryId(val dev: Long, val inode: Long, val changed: Long)
-    private val created = mutableMapOf<String, DirectoryId>()
+    private val created = mutableMapOf<String, LeaseDirectoryId>()
 
     fun writeLease(category: String, key: String, content: String): Boolean {
         if (category != CATEGORY) return DataBus.writeLease(category, key, content)
@@ -133,12 +156,14 @@ object QuerySessionLeaseConsumer {
         fun retire(mounts: Set<String>?) {
             synchronized(VfsRuntimePolicy) {
                 if (policy !== VfsRuntimePolicy.currentPolicy()) return
+                val pending = VfsRuntimePolicy.recordingChange() != null
                 synchronized(leaseLock) {
                     if (writes != before) return
                     for (path in retired) {
                         if (path in active) continue
-                        val owned = created.remove(path) ?: continue
-                        if (mayReleaseLeaseDirectory(path, active, mounts) && owned == identity(path)) {
+                        val owned = created.remove(path)
+                        if (mayReleaseLeaseDirectory(path, active, mounts, pending, owned, ::identity)) {
+                            // 只用 rmdir 让内核原子判断是否为空，不能先列目录再调用 File.delete。
                             RuntimeFileUtils.rm_dir(path)
                         }
                     }
@@ -164,16 +189,23 @@ object QuerySessionLeaseConsumer {
         val dir = File(path)
         if (dir.canonicalPath != path) return false
         if (dir.isDirectory) return true
+        // 旧对象已无法确认，重新创建失败或身份读取失败时不能留下旧登记。
+        created.remove(path)
         dir.parentFile?.mkdirs()
         if (dir.mkdir()) identity(path)?.let { created[path] = it }
         return dir.isDirectory
     }
 
-    private fun identity(path: String): DirectoryId? = try {
-        val stat = Os.lstat(path)
-        if (OsConstants.S_ISDIR(stat.st_mode)) DirectoryId(stat.st_dev, stat.st_ino, stat.st_ctime)
-        else null
-    } catch (_: Exception) {
-        null
+    private fun identity(path: String): LeaseDirectoryId? {
+        return try {
+            if (File(path).canonicalPath != path) return null
+            val stat = Os.lstat(path)
+            if (!OsConstants.S_ISDIR(stat.st_mode)) return null
+            // ctime 变化可能只是目录内容被改动。没有持续持有 fd 时，不假定 inode 未被复用。
+            val nanos = if (Build.VERSION.SDK_INT >= 27) stat.st_ctim.tv_nsec else null
+            LeaseDirectoryId(stat.st_dev, stat.st_ino, stat.st_ctime, nanos)
+        } catch (_: Exception) {
+            null
+        }
     }
 }

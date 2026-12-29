@@ -39,14 +39,50 @@ class QuerySessionLeaseTest {
         assertTrue(lease.retired(current.copy(recordingExcludedPackages = setOf("a")), 99, "/dst"))
     }
 
+    private val directory = LeaseDirectoryId(dev = 2, inode = 3, changed = 100, changedNanos = 4)
+
+    private fun mayRelease(
+        path: String = lease.path,
+        active: Set<String> = emptySet(),
+        mounts: Set<String>? = emptySet(),
+        pending: Boolean = false,
+        owned: LeaseDirectoryId? = directory,
+        current: LeaseDirectoryId? = directory,
+    ) = mayReleaseLeaseDirectory(path, active, mounts, pending, owned) { current }
+
     @Test fun sharedDirectoryOrUnknownMountsPreventRelease() {
         val shared = setOf(lease.path)
-        assertFalse(mayReleaseLeaseDirectory(lease.path, shared, emptySet()))
-        assertFalse(mayReleaseLeaseDirectory(lease.path, emptySet(), shared))
-        assertFalse(mayReleaseLeaseDirectory("/Photos", setOf("/photos"), emptySet()))
-        assertFalse(mayReleaseLeaseDirectory("/Photos", emptySet(), setOf("/photos")))
-        assertFalse(mayReleaseLeaseDirectory(lease.path, emptySet(), null))
-        assertTrue(mayReleaseLeaseDirectory(lease.path, emptySet(), emptySet()))
+        assertFalse(mayRelease(active = shared))
+        assertFalse(mayRelease(mounts = shared))
+        assertFalse(mayRelease("/Photos", active = setOf("/photos")))
+        assertFalse(mayRelease("/Photos", mounts = setOf("/photos")))
+        assertFalse(mayRelease(mounts = null))
+        assertTrue(mayRelease())
+    }
+
+    @Test fun pendingBatchAndUnpreparedDescendantsProtectTheEmptyParent() {
+        assertFalse(mayRelease(pending = true))
+        assertFalse(mayRelease("/Photos", active = setOf("/photos/new")))
+        assertFalse(mayRelease("/Photos", mounts = setOf("/photos/new/child")))
+        assertTrue(mayRelease("/Photos", setOf("/Photos2"), setOf("/Photos-other")))
+        assertTrue(mayRelease("/Photos/leaf", mounts = setOf("/Photos")))
+    }
+
+    @Test fun onlySelfCreatedDirectoriesWithMatchingIdentityAreEligible() {
+        assertFalse(mayRelease(owned = null, current = null))
+        assertFalse(mayRelease(owned = null))
+        assertFalse(mayRelease(current = null))
+        assertFalse(mayRelease(current = directory.copy(dev = 5)))
+        assertFalse(mayRelease(current = directory.copy(inode = 6)))
+        assertFalse(mayRelease(current = directory.copy(changedNanos = 7)))
+        val legacy = directory.copy(changedNanos = null)
+        assertTrue(mayRelease(owned = legacy, current = legacy))
+        assertFalse(mayRelease(owned = legacy, current = legacy.copy(changed = 101)))
+    }
+
+    @Test fun modifiedUtf8CannotAddressEveryDirectoryName() {
+        assertFalse(mayRelease("/Photos/📷"))
+        assertTrue(mayRelease("/Photos/照片"))
     }
 
     @Test fun balancedLeasesRetireWhenTheLastRuleForTheirOwnUserDisappears() {
